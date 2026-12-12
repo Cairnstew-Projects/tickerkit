@@ -1,11 +1,10 @@
 name: opencode feature
 
-# Every third UTC day: survey the project, recommend new features, and
+# Every UTC day: survey the project, recommend new features, and
 # implement the single best small candidate. The result is a reviewable pull
 # request; nothing merges automatically.
 #
-# Cadence: a daily cron plus an anchored modulo-3 check. The anchor is
-# 2026-12-11, so the first run is today, then Dec 14, 17, 20, ...
+# Cadence: a daily cron (22:17 UTC); the usage gate below still applies.
 #
 # Auth: OIDC via the `production` environment credential
 # (client id sk_8bb5b7cb-f772-4b85-a24a-d114974e9084).
@@ -19,7 +18,7 @@ name: opencode feature
 
 on:
   schedule:
-    # 22:17 UTC daily; the cadence job below makes it every third day.
+    # 22:17 UTC daily.
     - cron: "17 22 * * *"
   workflow_dispatch:
     inputs:
@@ -41,42 +40,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  cadence:
-    name: every-third-day check
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      should_run: ${{ steps.check.outputs.should_run }}
-    steps:
-      - name: Check the 72h cadence
-        id: check
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-            echo "Manual dispatch: running." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          anchor=$(( $(date -u -d '2026-12-11' +%s) / 86400 ))
-          today=$(( $(date -u +%s) / 86400 ))
-          offset=$(( (today - anchor) % 3 ))
-          if [ "$offset" -lt 0 ]; then offset=$(( offset + 3 )); fi
-
-          if [ "$offset" -eq 0 ]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-            echo "Cadence: run day (anchor 2026-12-11)." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "Cadence: off day; next run in $(( 3 - offset )) day(s)." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
   feature:
     name: recommend + implement
-    needs: cadence
-    if: needs.cadence.outputs.should_run == 'true'
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 120
