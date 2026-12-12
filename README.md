@@ -26,7 +26,11 @@ $ tickerkit SOL --show-errors
 - **Free tiers only.** No paid key is required for the core path. Optional keys live in
   environment variables and light up extra providers when present.
 - **Partial-failure tolerant.** A provider that explodes is recorded in
-  `data_quality.errors`; the snapshot still returns everything that worked.
+  `data_quality.errors`; the snapshot still returns everything that worked. Each error
+  carries a `kind` (`error` / `unsupported` / `no_data` / `throttled` / `resolution`) so
+  a pipeline need not string-match provider messages, and one incident that hit several
+  capabilities of the same provider is recorded once, with every affected capability in
+  `capabilities`.
 - **Nothing is fabricated.** Missing data is `None` plus an explanation. ccxt's
   *emulated* methods (synthetic values) are excluded on purpose.
 - **Everything is traceable.** Every field group carries `source`, `fetched_at` and the
@@ -248,8 +252,10 @@ to_records(snap)        # {"venues": [...], "trades": [...], "ohlcv": [...], ...
 
 `flat_metrics` includes `venue_count`, `median_spread_bps`, `outlier_count`,
 `stale_count`, `mean_funding_rate`, `error_count`, `price_source` and
-`price_fetched_at`, so a downstream job can filter on degraded snapshots without
-re-reading the snapshot. Missing values are `None` (JSON `null`), never `0`.
+`price_fetched_at`, plus the trust verdict (`status`, `usable`, `degraded`) so a
+downstream job does not have to re-derive it, and `aggregated_price_source` when the
+aggregator price differs from the one actually returned in `price`. Missing values are
+`None` (JSON `null`), never `0`.
 
 ```console
 $ tickerkit BTC --metrics        # one flat JSON row
@@ -290,12 +296,15 @@ that can be committed to git:
   zero expires immediately, **negative means never** — store a deep history series
   with `ttl=-1` and it persists for offline replay.
 - **Lifetime values**: use `tickerkit cache prune` before committing to drop expired
-  rows, or `vacuum` to reclaim pages after a big clear.
+  rows, or `vacuum` to reclaim pages after a big clear. Plain `prune` cannot remove
+  **immortal** (`ttl=-1`) saved queries by design — pass `--older-than SECONDS` to age
+  those out too before committing a file that has been sitting around.
 
 ```
 TICKERKIT_CACHE_PATH=tickerkit_cache.sqlite3 tickerkit BTC --summary   # seeds the file
 tickerkit cache stats      # entries / bytes / bounds / expiry breakdown
 tickerkit cache prune      # evict expired + over-budget rows
+tickerkit cache prune --older-than 604800   # also drop immortal rows older than 7 days
 tickerkit cache vacuum     # reclaim file pages (commit a tight artifact)
 tickerkit cache clear      # empty it
 ```
@@ -329,6 +338,11 @@ async with QueryCache("tickerkit_cache.sqlite3") as qc:
     replay = await qc.load_history("BTC", "1d", start="2021-01-01", end="2024-01-01")
     replay.consensus.candles[-1]                            # a real HistoryResult again
 ```
+
+Stored results are immortal by default (`ttl=-1`), which is what a committed artifact
+wants. To guard against replaying stale data, `load_snapshot(..., max_age_seconds=…)`
+and `load_history(..., max_age_seconds=…)` raise `StaleQueryError` when the stored
+`generated_at` is older than the bound; `snapshot_age_seconds()` reports the age.
 
 Saving accepts either the model object or its `to_dict()`/`to_json()` form. Both
 `TickerSnapshot` and `HistoryResult` gained the inverse constructors too, so a JSON file
@@ -384,7 +398,9 @@ How sources combine:
 
 - **OHLCV venues** (exchanges) merge into a per-interval median consensus. A venue whose
   closes deviate by more than `history_discrepancy_pct` (default `1.0%`) from the running
-  median is excluded and recorded as a `history_source_outlier` discrepancy.
+  median is excluded and recorded as a `history_source_outlier` discrepancy. A consensus
+  resting on a single surviving series is marked `low_confidence` and recorded as
+  `history_consensus_low_confidence`, mirroring the snapshot path.
 - **Close-only aggregators** (CoinGecko `market_chart/range`, DefiLlama `chart`) never
   build the series — they audit it, and a systematic deviation from the consensus is
   recorded as a `history_reference_vs_consensus` discrepancy.
@@ -434,6 +450,11 @@ the repo.
 | `TICKERKIT_MAX_RETRIES` | `3` | Retries for 429/5xx/timeouts only |
 | `TICKERKIT_OUTLIER_PCT` | `5.0` | Outlier threshold, percent |
 | `TICKERKIT_STALE_SECONDS` | `120` | Staleness threshold |
+| `TICKERKIT_EXCLUDE_STALE_FROM_CONSENSUS` | `1` | Drop stale venues from the consensus (not just flag them) |
+| `TICKERKIT_MAX_CLOCK_SKEW` | `120` | Seconds a venue timestamp may run ahead before it is excluded as skewed |
+| `TICKERKIT_CONSENSUS_SPREAD_WARN_PCT` | `1.0` | Venue spread above which the consensus is flagged `consensus_wide_spread` |
+| `TICKERKIT_AGGREGATOR_CHECK_PCT` | `1.0` | Aggregator-vs-consensus / aggregator-vs-aggregator disagreement threshold |
+| `TICKERKIT_AGGREGATOR_STALE_SECONDS` | `300` | Age at which an aggregator's own timestamp is flagged stale |
 | `TICKERKIT_ORDERBOOK_DEPTH` | `20` | Levels per side |
 | `TICKERKIT_OHLCV_TIMEFRAMES` | `5m,1h,1d` | Candle timeframes |
 | `TICKERKIT_COINGECKO_API_KEY` | — | Optional CoinGecko **Demo** key |
@@ -489,13 +510,15 @@ TickerSnapshot
 │                 mark_price, index_price, basis, timestamp, provenance
 ├── onchain       defillama_slug, name, category, tvl, chains[ChainTVL], url, provenance
 └── data_quality  provenance: dict[str, Provenance]
-                  errors[]           provider, capability, exception_type, message
+                  errors[]           provider, capability, capabilities[],
+                                     exception_type, message, kind
                   ambiguities[]      symbol, coingecko_id, name, market_cap
                   discrepancies[]    kind, detail, left/right source + value, deviation_pct
                   stale_flags[]      "kraken (age=4m)"
                   excluded_outliers[]
                   missing[]          field, reason
                   providers_used[] / providers_skipped[] (provider, reason)
+                  ok / usable / status   # narrow "no errors" + trust verdict
 ```
 
 `Provenance` = `source`, `capability`, `fetched_at` (UTC), `exchange_timestamp`,
@@ -527,7 +550,10 @@ HistoryCoverage  requested_start/end, first, last, candles, expected, missing,
 - **Quote currency** is stated on every group. A market quoted in USDT is read as USD
   only via the explicit, configurable stablecoin assumption
   (`Config.fiat_equivalent_stablecoins`), and that assumption is written into the
-  group's provenance notes — never applied silently.
+  group's provenance notes — never applied silently. **No other substitution is made:**
+  a venue with only a `BASE/EUR` (or `BASE/BTC`) market is skipped and recorded as
+  missing rather than having its price stamped as USD. Stablecoins are not treated as
+  FX proxies for EUR/GBP.
 - **Precision.** Prices and volumes are IEEE-754 doubles (~1e-16 relative error).
   `Decimal` is not used: ccxt and pandas are float64-native, so converting at the
   boundary would advertise a precision the data does not have. Every value that crosses
@@ -535,6 +561,13 @@ HistoryCoverage  requested_start/end, first, last, candles, expected, missing,
   invalid JSON.
 - **Missing is `None`, never `0`.** Any `None` that matters has a matching
   `data_quality.missing` entry explaining it.
+- **Quality is a verdict, not just an error flag.** `data_quality.ok` keeps its narrow
+  historical meaning (“no provider raised”); use `data_quality.usable` (the result carries
+  its core value) and `data_quality.status` (`ok` / `degraded` / `failed`) to decide
+  whether a snapshot can be trusted. Stale exclusions, outliers, discrepancies and
+  throttling all degrade a result even when no exception was raised. For history, a
+  window that is only partly covered is `degraded`, and a result with no usable candle
+  from any source is `failed` — a provider returning an empty series cannot read as ok.
 
 ---
 
@@ -564,24 +597,62 @@ for a in snap.data_quality.ambiguities:
 
 - **Consensus** — median across venues.
 - **Outlier exclusion** — a venue is excluded if it deviates more than
-  `outlier_pct` from the median **or** its robust z-score (median absolute deviation)
-  exceeds `outlier_mad_z`. The two criteria are unioned deliberately: with prices
-  `[100, 100, 5000]` the MAD is zero, so a z-score-only test would collapse every score
-  to 0 and let a rogue venue straight through. Every exclusion is recorded in
-  `data_quality.excluded_outliers` and as a `discrepancy`.
-- **Deviation flags** — surviving venues more than `outlier_pct` from consensus are
-  flagged on their own record (`is_outlier`, `deviation_pct`, `deviation_bps`).
+  `outlier_pct` from the median **or** its modified z-score
+  (`0.6745 * (x - median) / MAD`) exceeds `outlier_mad_z`. The two criteria are unioned
+  deliberately: with prices `[100, 100, 5000]` the MAD is zero, so a z-score-only test
+  would collapse every score to 0 and let a rogue venue straight through. Every exclusion
+  is recorded in `data_quality.excluded_outliers` and as a `discrepancy`.
+- **Deviation flags** — venues more than `outlier_pct` from consensus are flagged on
+  their own record (`is_outlier`, `deviation_pct`, `deviation_bps`); venues actually
+  dropped from the median also carry `is_excluded`. Excluded venues retain the deviation
+  that justified the exclusion, so the audit trail has the number, not just the verdict.
 - **Staleness** — data older than `stale_seconds` is flagged in
-  `data_quality.stale_flags`. A venue that publishes *no* timestamp is never claimed
-  stale; absence of data is not evidence of old data.
-- **Cross-source check** — the aggregator price (CoinGecko/CMC) is compared with the
-  venue consensus and any divergence over `outlier_pct` is recorded as
-  `aggregator_vs_consensus`.
+  `data_quality.stale_flags` and, by default, **excluded from the consensus**. A venue
+  that publishes *no* timestamp is never claimed stale; absence of data is not evidence
+  of old data. Set `TICKERKIT_EXCLUDE_STALE_FROM_CONSENSUS=0` for flag-only behaviour.
+  Aggregators are checked separately against `TICKERKIT_AGGREGATOR_STALE_SECONDS`
+  (default 300s): a stale aggregator is flagged and its cross-check is skipped rather
+  than reported as a venue disagreement.
+- **Clock skew** — a venue timestamp more than `TICKERKIT_MAX_CLOCK_SKEW` (default 120s)
+  in the future is not treated as fresh: it is excluded from the consensus, flagged on
+  the venue (`clock_skew`), and recorded as a `clock_skew` discrepancy. A negative age
+  would otherwise make skewed data look newer than a live fetch.
+- **Unusable quotes** — a venue whose `bid`/`ask` are crossed (`ask < bid`) or
+  non-positive has no meaningful mid. `mid` is `None`, the venue is flagged
+  (`quote_invalid`), a `crossed_quote` discrepancy is recorded, and the venue may still
+  contribute its `last` price if one is present. It is never allowed to set the
+  consensus through an impossible midpoint.
+- **Invalid bars** — OHLC(V) rows are checked before they enter a series: positive
+  prices, `low <= open/close <= high`, `high >= low`, non-negative volume. A malformed
+  row is dropped and counted in a `candle_invalid` discrepancy rather than passed
+  through; snapshot series are also sorted by timestamp and de-duplicated.
+- **Low-confidence consensus** — if every venue looks anomalous the median is returned
+  as `median_disputed`; if outlier/stale trimming leaves fewer than two venues, it is
+  marked low-confidence. Either case records `consensus_low_confidence` and a
+  `consensus_disagreement` discrepancy, so a single-source result is never reported as
+  clean.
+- **Wide spread** — independently of trimming, a spread across the *surviving* venues
+  wider than `consensus_spread_warn_pct` (default 1%) records a `consensus_wide_spread`
+  discrepancy and degrades `status`. Two venues 4.7% apart each sit inside a 5%
+  per-venue outlier bound, so the outlier test stays silent — this check is what keeps
+  that from reading as "ok". Trimmed outliers do not count toward it (the warning is
+  about the survivors).
+- **Aggregator merge** — every aggregator's `Market` is merged field by field (first
+  non-`None` value wins, priority order), with `market:<field>` provenance naming the
+  winning source. Disagreement between aggregator prices is recorded as
+  `aggregator_disagreement`. Derived blocks (24h change, ATH, ATL) must come from one
+  source; if hole-filling splits one across providers, a
+  `market_field_source_mismatch` discrepancy is recorded rather than assuming the
+  numbers are consistent.
+- **Cross-source check** — the aggregator price is compared with the venue consensus and
+  any divergence over `aggregator_check_pct` (default 1%, tighter than `outlier_pct`) is
+  recorded as `aggregator_vs_consensus`.
 
 ```python
 from tickerkit.reconcile import summarise
 summarise(snap)
-# {'price': 81795.9, 'method': 'median(n=3)', 'inputs': 3, 'excluded_outliers': [],
+# {'price': 81795.9, 'method': 'median(n=3, excluded=0)', 'inputs': 3,
+#  'spread_pct': 0.03, 'low_confidence': False, 'excluded_outliers': [],
 #  'stale': [], 'discrepancies': [], 'errors': 0}
 ```
 
@@ -639,7 +710,10 @@ summarise(snap)
   retry, with exponential backoff and full jitter. A `400/401/403/404` is a caller or
   credential problem — retrying it would only burn quota.
 - **Timeouts** are per-request and configurable.
-- **TTL cache**, in-memory by default behind a pluggable `Cache` protocol:
+- **TTL cache**, in-memory by default behind a pluggable `Cache` protocol. A hit
+  records `cached=true` and `cache_age_seconds`, and `fetched_at` stays the **original**
+  retrieval time when the cache can report it — a cached value never claims to be
+  freshly fetched:
 
   ```python
   class Cache(Protocol):
@@ -743,6 +817,7 @@ tickerkit BTC --report                 # full human-readable report
 tickerkit BTC --markdown               # the report as a fenced markdown block
 tickerkit BTC --metrics                # one flat JSON row (pipeline shape)
 tickerkit BTC ETH --csv                # one CSV metrics row per asset
+tickerkit BTC --fail-on-degraded       # exit 1 unless status == "ok" (for CI/pipelines)
 tickerkit ETH --frames ohlcv venues    # DataFrame views
 tickerkit SOL --show-errors            # tolerated errors, missing data, ambiguities
 tickerkit BTC --exchanges kraken --quote EUR

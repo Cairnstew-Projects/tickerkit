@@ -197,7 +197,8 @@ class TestDefiLlama:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_mismatched_protocol_symbol_is_flagged_not_trusted(self) -> None:
+    async def test_mismatched_protocol_symbol_is_rejected(self) -> None:
+        """A slug that reports a different symbol must not contribute a TVL."""
         respx.get(f"{LLAMA_URL}/v2/chains").mock(return_value=httpx.Response(200, json=[]))
         respx.get(f"{LLAMA_URL}/protocol/lido").mock(
             return_value=httpx.Response(
@@ -209,15 +210,18 @@ class TestDefiLlama:
         _config, http, ctx = _ctx()
         provider = DefiLlamaProvider(ctx)
 
-        await provider.fetch_onchain(
+        data = await provider.fetch_onchain(
             ResolvedAsset(query="LDO", symbol="LDO", coingecko_id="lido-dao",
                           defillama_slug="lido")
         )
 
+        assert data is None
         assert any(
-            m.field == "onchain.protocol_scope" and "not this asset" in m.reason
+            m.field == "onchain.protocol_scope" and "rejected" in m.reason
             for m in ctx.missing
         )
+        # A rejected candidate must not leave provenance behind as if it had contributed.
+        assert "onchain" not in ctx.provenance
         await http.aclose()
 
     @pytest.mark.asyncio

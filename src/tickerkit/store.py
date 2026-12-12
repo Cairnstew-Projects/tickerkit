@@ -9,11 +9,13 @@ calls automatically on the same file.
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .cache import CacheLimits, SQLiteCache
-from .models import HistoryResult, TickerSnapshot
+from .errors import StaleQueryError
+from .models import HistoryResult, TickerSnapshot, as_utc, utcnow
 
 
 class QueryCache:
@@ -84,10 +86,28 @@ class QueryCache:
         data = snapshot.to_dict() if isinstance(snapshot, TickerSnapshot) else snapshot
         await self.set(self._snapshot_key(ticker), data, ttl)
 
-    async def load_snapshot(self, ticker: str) -> TickerSnapshot | None:
-        """Return the saved snapshot as a real :class:`TickerSnapshot`, or ``None``."""
+    async def load_snapshot(
+        self, ticker: str, *, max_age_seconds: float | None = None
+    ) -> TickerSnapshot | None:
+        """Return the saved snapshot as a real :class:`TickerSnapshot`, or ``None``.
+
+        ``max_age_seconds`` raises :class:`~tickerkit.errors.StaleQueryError` when the
+        stored snapshot's ``generated_at`` is older than the bound. Default ``None``
+        preserves the historical "return whatever is stored" behaviour.
+        """
         data = await self.get(self._snapshot_key(ticker))
-        return TickerSnapshot.from_dict(data) if data is not None else None
+        if data is None:
+            return None
+        snapshot = TickerSnapshot.from_dict(data)
+        _ensure_fresh(ticker, snapshot.generated_at, max_age_seconds)
+        return snapshot
+
+    async def snapshot_age_seconds(self, ticker: str) -> float | None:
+        """Age of the saved snapshot, or ``None`` when nothing is stored."""
+        data = await self.get(self._snapshot_key(ticker))
+        if data is None:
+            return None
+        return _age_seconds(TickerSnapshot.from_dict(data).generated_at)
 
     async def save_history(
         self,
@@ -116,15 +136,29 @@ class QueryCache:
         *,
         start: str | None = None,
         end: str | None = None,
+        max_age_seconds: float | None = None,
     ) -> HistoryResult | None:
-        """Return the saved history for that window as a :class:`HistoryResult`."""
+        """Return the saved history for that window as a :class:`HistoryResult`.
+
+        ``max_age_seconds`` raises :class:`~tickerkit.errors.StaleQueryError` when the
+        stored result's ``generated_at`` is older than the bound.
+        """
         data = await self.get(self._history_key(ticker, timeframe, start, end))
-        return HistoryResult.from_dict(data) if data is not None else None
+        if data is None:
+            return None
+        history = HistoryResult.from_dict(data)
+        _ensure_fresh(ticker, history.generated_at, max_age_seconds)
+        return history
 
     # -- administration -----------------------------------------------------
 
-    def prune(self) -> dict[str, Any]:
-        return self._db.prune()
+    def prune(self, *, older_than_seconds: float | None = None) -> dict[str, Any]:
+        """Evict expired/beyond-limit entries; ``older_than_seconds`` also drops by age.
+
+        Plain pruning never removes immortal (``ttl=-1``) saved queries. Pass
+        ``older_than_seconds`` to age them out too before committing the file.
+        """
+        return self._db.prune(older_than_seconds=older_than_seconds)
 
     def stats(self) -> dict[str, Any]:
         return self._db.stats()
@@ -143,6 +177,20 @@ class QueryCache:
 
     async def __aexit__(self, *exc: object) -> None:
         self.close()
+
+
+def _age_seconds(moment: datetime) -> float:
+    return max(0.0, (utcnow() - as_utc(moment)).total_seconds())
+
+
+def _ensure_fresh(
+    label: str, generated_at: datetime, max_age_seconds: float | None
+) -> None:
+    if max_age_seconds is None:
+        return
+    age = _age_seconds(generated_at)
+    if age > max_age_seconds:
+        raise StaleQueryError(label, age, max_age_seconds)
 
 
 __all__ = ["QueryCache"]

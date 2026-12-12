@@ -10,10 +10,13 @@ import pytest
 from tickerkit.capabilities import Capability
 from tickerkit.config import Config
 from tickerkit.models import (
+    SCHEMA_VERSION,
     Candle,
     DataQuality,
+    Discrepancy,
     Identity,
     Market,
+    MissingField,
     OHLCVSeries,
     OrderBook,
     Provenance,
@@ -126,8 +129,15 @@ class TestDataFrames:
     def test_frames_have_expected_names_and_columns(self) -> None:
         frames = rich_snapshot().to_dataframes()
         assert {"venues", "orderbook", "ohlcv"} <= set(frames)
-        assert "source" in frames["venues"].columns
-        assert "fetched_at" in frames["venues"].columns
+        columns = set(frames["venues"].columns)
+        assert {"source", "fetched_at", "cached"} <= columns
+        # The analysis surface must expose every audit flag, not just staleness.
+        assert {
+            "is_excluded",
+            "deviation_bps",
+            "volume_24h_base",
+            "timestamp_missing",
+        } <= columns
         assert frames["ohlcv"].index.name == "timestamp"
 
     def test_ohlcv_index_is_utc(self) -> None:
@@ -156,6 +166,27 @@ class TestConfig:
         assert "binance" in config.exchanges
         assert config.is_fiat_equivalent("USDT")
         assert not config.is_fiat_equivalent("EUR")
+        # The deprecated alias must follow the real policy, not the old set membership.
+        assert not Config(quote_currency="EUR").is_fiat_equivalent("USDT")
+
+    def test_quote_equivalence_only_permits_stablecoins_for_usd(self) -> None:
+        usd = Config()
+        assert usd.is_quote_equivalent("USD")
+        assert usd.is_quote_equivalent("USDT")
+        assert usd.is_quote_equivalent("usdc")
+        assert not usd.is_quote_equivalent("EUR")
+        assert not usd.is_quote_equivalent("BTC")
+
+        # A stablecoin is not an FX proxy for EUR: that would apply the wrong rate.
+        eur = Config(quote_currency="EUR")
+        assert eur.is_quote_equivalent("EUR")
+        assert not eur.is_quote_equivalent("USDT")
+        assert not eur.is_quote_equivalent("USD")
+
+    def test_aggregator_and_stale_knobs_have_conservative_defaults(self) -> None:
+        config = Config()
+        assert config.aggregator_check_pct == 1.0
+        assert config.exclude_stale_from_consensus is True
 
     def test_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TICKERKIT_QUOTE_CURRENCY", "eur")
@@ -184,6 +215,87 @@ class TestConfig:
         assert Config().cmc_api_key is None
 
 
+class TestDataQualityStatus:
+    def test_clean_result_is_ok(self) -> None:
+        dq = DataQuality()
+        assert dq.ok is True
+        assert dq.usable is True
+        assert dq.status == "ok"
+
+    def test_missing_price_is_failed_even_without_errors(self) -> None:
+        dq = DataQuality(missing=(MissingField(field="market.price", reason="none"),))
+        assert dq.ok is True  # narrow historical meaning
+        assert dq.usable is False
+        assert dq.status == "failed"
+
+    def test_exclusion_and_discrepancy_degrade_but_do_not_fail(self) -> None:
+        dq = DataQuality(
+            excluded_outliers=("coinbase",),
+            discrepancies=(
+                Discrepancy(kind="outlier_excluded", detail="d", left_source="coinbase"),
+            ),
+        )
+        assert dq.usable is True
+        assert dq.degraded is True
+        assert dq.status == "degraded"
+
+    def test_non_critical_missing_does_not_degrade(self) -> None:
+        """A metric one aggregator does not publish is normal, not a quality failure."""
+        dq = DataQuality(
+            missing=(MissingField(field="market.fdv", reason="source does not publish"),)
+        )
+        assert dq.status == "ok"
+
+    def test_incomplete_history_coverage_degrades_but_stays_usable(self) -> None:
+        """A partially covered window still carries history, so it degrades, not fails."""
+        dq = DataQuality(
+            missing=(
+                MissingField(field="history.coverage", reason="window only 30% covered"),
+            )
+        )
+        assert dq.usable is True
+        assert dq.status == "degraded"
+
+    def test_provider_scoped_history_gap_is_not_critical_alone(self) -> None:
+        """One provider that cannot serve a window is recorded but is not a failure."""
+        dq = DataQuality(
+            missing=(MissingField(field="history.1d", reason="older than the API allows"),)
+        )
+        assert dq.usable is True
+        assert dq.status == "ok"
+
+    def test_old_provider_error_payload_loads_with_default_kind(self) -> None:
+        """A pre-``kind`` payload must still deserialise, not crash."""
+        from tickerkit.models import ProviderError as ModelProviderError
+        from tickerkit.models import from_jsonified
+
+        payload = {
+            "provider": "ccxt",
+            "capability": "venue_ticker",
+            "exception_type": "ExchangeError",
+            "message": "boom",
+        }
+        err = from_jsonified(payload, ModelProviderError)
+        assert isinstance(err, ModelProviderError)
+        assert err.kind == "error"
+        assert err.capabilities == ()
+
+    def test_unresolved_identity_degrades_a_priced_result(self) -> None:
+        dq = DataQuality(
+            missing=(
+                MissingField(field="identity.coingecko_id", reason="unidentified"),
+            )
+        )
+        assert dq.usable is True
+        assert dq.status == "degraded"
+
+    def test_status_is_serialised(self) -> None:
+        payload = jsonify(DataQuality())
+        assert payload["ok"] is True
+        assert payload["usable"] is True
+        assert payload["status"] == "ok"
+
+
 class TestSchemaIsFrozen:
     def test_snapshots_are_immutable(self) -> None:
         snap = rich_snapshot()
@@ -193,3 +305,27 @@ class TestSchemaIsFrozen:
     def test_slots_reject_unknown_fields(self) -> None:
         with pytest.raises(TypeError):
             Identity(symbol="BTC", nonsense=True)  # type: ignore[call-arg]
+
+
+class TestSchemaVersion:
+    def test_current_payload_states_the_version(self) -> None:
+        assert rich_snapshot().to_dict()["schema_version"] == SCHEMA_VERSION
+
+    def test_old_payload_without_new_fields_still_loads(self) -> None:
+        """A 1.0 payload must load and derive the new properties, not crash."""
+        payload = rich_snapshot().to_dict()
+        payload["schema_version"] = "1.0"
+        payload["market"].pop("consensus_spread_pct", None)
+        payload["market"].pop("consensus_low_confidence", None)
+        for venue in payload["venues"]:
+            venue.pop("is_excluded", None)
+            venue.pop("mid", None)  # derived, never a field
+        payload["data_quality"].pop("usable", None)
+        payload["data_quality"].pop("status", None)
+
+        snap = TickerSnapshot.from_dict(payload)
+
+        assert snap.schema_version == "1.0"
+        assert snap.venues[0].is_excluded is False
+        assert snap.market.consensus_low_confidence is False
+        assert snap.data_quality.status == "ok"

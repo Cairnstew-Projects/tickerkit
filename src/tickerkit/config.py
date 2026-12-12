@@ -46,6 +46,20 @@ TICKERKIT_HISTORY_MAX_CALLS
 TICKERKIT_HISTORY_DISCREPANCY_PCT
     Percent deviation at which two history sources are recorded as disagreeing and at
     which a venue is dropped from the history consensus. Default ``1.0``.
+TICKERKIT_AGGREGATOR_CHECK_PCT
+    Percent deviation at which an aggregator price is recorded as disagreeing with the
+    venue consensus, or with another aggregator. Default ``1.0``. Kept separate from
+    ``TICKERKIT_OUTLIER_PCT`` (5%) so a persistent sub-5% aggregator bias is still
+    visible.
+TICKERKIT_EXCLUDE_STALE_FROM_CONSENSUS
+    ``1``/``true`` (default) drops venues older than ``TICKERKIT_STALE_SECONDS`` from the
+    consensus and records why. ``0`` keeps the old behaviour of flagging stale data but
+    still letting it set the price.
+TICKERKIT_AGGREGATOR_STALE_SECONDS
+    Age beyond which an aggregator's own ``last_updated`` timestamp is recorded as stale.
+    Default ``300`` (five minutes), looser than the venue threshold because aggregators
+    refresh on a slower cadence. A stale aggregator is flagged (and its cross-check is
+    skipped) rather than silently treated as current.
 TICKERKIT_COINGECKO_API_KEY
     Optional CoinGecko Demo key -> ``x-cg-demo-api-key``.
 TICKERKIT_COINGECKO_PRO_API_KEY
@@ -179,6 +193,43 @@ class Config:
     stale_seconds: float = 120.0
     """Age beyond which venue data is flagged stale."""
 
+    consensus_spread_warn_pct: float = 1.0
+    """Spread across surviving venues at which the consensus is flagged wide.
+
+    Independent of ``outlier_pct``: a market where the venues agree to within a few
+    percent but not tightly is still a market where the median is a rough answer. Above
+    this threshold the snapshot records a ``consensus_wide_spread`` discrepancy (which
+    degrades ``data_quality.status``) rather than presenting the median as clean. Set it
+    high to disable the check without disabling outlier rejection.
+    """
+
+    exclude_stale_from_consensus: bool = True
+    """Drop stale venues from the consensus instead of only flagging them.
+
+    A stale price is not evidence about the current market. With a small venue set it can
+    silently set the median, so the default is to exclude it (and record the exclusion).
+    Set to ``False`` to preserve the older flag-only behaviour.
+    """
+
+    max_clock_skew_seconds: float = 120.0
+    """How far a venue timestamp may run ahead of ours before it is untrustworthy.
+
+    Exchange clocks drift, so a few seconds into the future is normal. Beyond this bound
+    the age would be negative (making the data look fresher than a live fetch) and the
+    venue is excluded from the consensus and recorded as ``clock_skew``.
+    """
+
+    #: Percent deviation at which a history source is dropped from the consensus.
+    history_discrepancy_pct: float = 1.0
+    #: Percent deviation at which an aggregator price is recorded as disagreeing with
+    #: the venue consensus, or with another aggregator. Deliberately tighter than
+    #: ``outlier_pct``: a 5% venue outlier is a bad venue, while a 4% aggregator bias is
+    #: a real and persistent data-quality signal.
+    aggregator_check_pct: float = 1.0
+    #: Age beyond which an aggregator's own timestamp is recorded as stale. Aggregators
+    #: refresh more slowly than venues, so this is looser than ``stale_seconds``.
+    aggregator_stale_seconds: float = 300.0
+
     orderbook_depth: int = 20
     """Levels per side requested from each venue."""
 
@@ -188,8 +239,6 @@ class Config:
 
     #: Upper bound on upstream calls spent paginating a single history series.
     history_max_calls: int = 25
-    #: Percent deviation at which history sources are flagged as disagreeing.
-    history_discrepancy_pct: float = 1.0
 
     # Provider credentials (never hardcoded; absent => provider skipped or keyless).
     coingecko_api_key: str | None = None
@@ -218,6 +267,19 @@ class Config:
             cache_max_bytes=_env_int("TICKERKIT_CACHE_MAX_BYTES", 10 * 1024 * 1024),
             outlier_pct=_env_float("TICKERKIT_OUTLIER_PCT", 5.0),
             stale_seconds=_env_float("TICKERKIT_STALE_SECONDS", 120.0),
+            exclude_stale_from_consensus=_env_bool(
+                "TICKERKIT_EXCLUDE_STALE_FROM_CONSENSUS", True
+            ),
+            max_clock_skew_seconds=_env_float(
+                "TICKERKIT_MAX_CLOCK_SKEW", 120.0
+            ),
+            consensus_spread_warn_pct=_env_float(
+                "TICKERKIT_CONSENSUS_SPREAD_WARN_PCT", 1.0
+            ),
+            aggregator_check_pct=_env_float("TICKERKIT_AGGREGATOR_CHECK_PCT", 1.0),
+            aggregator_stale_seconds=_env_float(
+                "TICKERKIT_AGGREGATOR_STALE_SECONDS", 300.0
+            ),
             orderbook_depth=_env_int("TICKERKIT_ORDERBOOK_DEPTH", 20),
             trades_limit=_env_int("TICKERKIT_TRADES_LIMIT", 100),
             ohlcv_limit=_env_int("TICKERKIT_OHLCV_LIMIT", 200),
@@ -237,8 +299,28 @@ class Config:
         return replace(self, **clean)  # type: ignore[arg-type]
 
     def is_fiat_equivalent(self, quote: str) -> bool:
-        """Whether ``quote`` may be read as the quote currency (stablecoin proxy)."""
-        return quote.upper() in self.fiat_equivalent_stablecoins
+        """Deprecated alias for :meth:`is_quote_equivalent`.
+
+        Kept so existing callers keep working, but it now applies the same policy: a
+        stablecoin stands in for **USD** only, never for another fiat currency.
+        """
+        return self.is_quote_equivalent(quote)
+
+    def is_quote_equivalent(self, quote: str) -> bool:
+        """Whether ``quote`` may be mixed into prices denominated in the target quote.
+
+        The only permitted substitution is a configured stablecoin standing in for
+        **USD**. A stablecoin is not treated as a proxy for EUR/GBP/JPY: doing so would
+        silently apply the wrong exchange rate. A market that fails this check must be
+        skipped (and recorded), never relabelled.
+        """
+        normalised = quote.upper()
+        target = self.quote_currency.upper()
+        if normalised == target:
+            return True
+        if target != "USD":
+            return False
+        return normalised in {coin.upper() for coin in self.fiat_equivalent_stablecoins}
 
     def outlier_threshold(self) -> Decimal:
         """Outlier cut-off as a fraction, e.g. ``0.05`` for 5%."""

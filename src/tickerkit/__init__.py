@@ -2,7 +2,7 @@
 
     import asyncio, tickerkit
     snap = asyncio.run(tickerkit.aget_ticker("BTC"))
-    print(snap.market.price, snap.data_quality.provenance["market:aggregated"].fetched_at)
+    print(snap.market.price, snap.data_quality.provenance["market:price"].fetched_at)
 
 Only free tiers and open-source libraries are used on the core path. No paid key is
 required; optional providers light up when their env var is present.
@@ -14,7 +14,7 @@ import asyncio
 from collections.abc import Sequence
 from typing import Any, cast
 
-from .cache import Cache, CacheLimits, MemoryCache, NullCache, SQLiteCache
+from .cache import Cache, CacheLimits, CacheWithAge, MemoryCache, NullCache, SQLiteCache
 from .capabilities import Capability
 from .config import Config
 from .core import TickerKit
@@ -23,6 +23,7 @@ from .errors import (
     ProviderError,
     RateLimitExceeded,
     ResolutionError,
+    StaleQueryError,
     TickerKitError,
     UnsupportedCapability,
 )
@@ -83,6 +84,7 @@ __all__ = [
     "BookLevel",
     "Cache",
     "CacheLimits",
+    "CacheWithAge",
     "Candle",
     "CandleGap",
     "Capability",
@@ -122,6 +124,7 @@ __all__ = [
     "ResolvedAsset",
     "SQLiteCache",
     "SkippedProvider",
+    "StaleQueryError",
     "TickerKit",
     "TickerKitError",
     "TickerSnapshot",

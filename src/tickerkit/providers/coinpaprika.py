@@ -58,7 +58,7 @@ from ..models import (
 )
 from ..normalise import epoch_s_to_utc, first_link, link_tuple, parse_iso
 from ..resolve import ResolvedAsset, normalise_query
-from .base import Provider, provenance_for
+from .base import Provider, cache_fetched_at, provenance_for
 
 BASE_URL = "https://api.coinpaprika.com/v1"
 
@@ -122,16 +122,18 @@ class CoinPaprikaProvider(Provider):
 
     # -- resolve ----------------------------------------------------------------------
 
-    async def _search_ids(self, symbol: str) -> list[dict[str, Any]]:
+    async def _search_ids(
+        self, symbol: str
+    ) -> tuple[list[dict[str, Any]], bool, float | None]:
         """All coins whose symbol matches, best-first by rank.
 
         Uses ``/search/`` rather than ``/coins``: the full coin list is ~7.5 MB and the
         quota is monthly. The trailing slash is required — without it the API 301s.
         """
         cache_key = f"coinpaprika:search:{symbol}"
-        cached, hit = await self.ctx.cached(cache_key, RESOLVE_TTL_SECONDS)
+        cached, hit, cache_age = await self.ctx.cached(cache_key, RESOLVE_TTL_SECONDS)
         if hit:
-            return cast("list[dict[str, Any]]", cached)
+            return cast("list[dict[str, Any]]", cached), True, cache_age
 
         data, _url = await self._get(
             "/search/", {"q": symbol, "c": "currencies", "limit": 100, "modifier": "symbol_search"}
@@ -144,7 +146,7 @@ class CoinPaprikaProvider(Provider):
         # Rank 1 is the highest market cap; unranked rows sort last rather than first.
         matches.sort(key=lambda r: (0, int(r["rank"])) if r.get("rank") else (1, 0))
         await self.ctx.remember(cache_key, matches, RESOLVE_TTL_SECONDS)
-        return matches
+        return matches, False, None
 
     async def resolve(self, query: str) -> ResolvedAsset | None:
         """Resolve a symbol to a CoinPaprika id (``btc-bitcoin``).
@@ -155,7 +157,7 @@ class CoinPaprikaProvider(Provider):
         """
         symbol = normalise_query(query)
         try:
-            matches = await self._search_ids(symbol)
+            matches, hit, cache_age = await self._search_ids(symbol)
         except Exception as exc:
             self.ctx.note_error(self.name, Capability.RESOLVE, exc)
             return None
@@ -189,6 +191,9 @@ class CoinPaprikaProvider(Provider):
                 source="coinpaprika:/search/",
                 capability=Capability.RESOLVE,
                 url=url,
+                cached=hit,
+                fetched_at=cache_fetched_at(cache_age if hit else None),
+                cache_age_seconds=cache_age if hit else None,
                 notes=(f"q={symbol} modifier=symbol_search",),
             ),
         )
@@ -207,7 +212,7 @@ class CoinPaprikaProvider(Provider):
         symbol = (asset.symbol or normalise_query(asset.query)).upper()
         if not symbol:
             return None
-        matches = await self._search_ids(symbol)
+        matches, _hit, _cache_age = await self._search_ids(symbol)
         return str(matches[0]["id"]) if matches else None
 
     async def fetch_identity(self, asset: ResolvedAsset) -> Identity | None:
@@ -216,7 +221,9 @@ class CoinPaprikaProvider(Provider):
             return None
 
         cache_key = f"coinpaprika:meta:{coin_id}"
-        cached, hit = await self.ctx.cached(cache_key, self.ctx.config.cache_ttl * 10)
+        cached, hit, cache_age = await self.ctx.cached(
+            cache_key, self.ctx.config.cache_ttl * 10
+        )
         if hit:
             data, url = cast("dict[str, Any]", cached), None
         else:
@@ -231,6 +238,8 @@ class CoinPaprikaProvider(Provider):
             exchange_timestamp=parse_iso(data.get("last_data_at")),
             url=url,
             cached=hit,
+            fetched_at=cache_fetched_at(cache_age if hit else None),
+            cache_age_seconds=cache_age if hit else None,
         )
         self.ctx.record("identity:coinpaprika", prov)
 
@@ -272,7 +281,9 @@ class CoinPaprikaProvider(Provider):
 
         quote = self.ctx.config.quote_currency.lower()
         cache_key = f"coinpaprika:market:{coin_id}:{quote}"
-        cached, hit = await self.ctx.cached(cache_key, self.ctx.config.cache_ttl)
+        cached, hit, cache_age = await self.ctx.cached(
+            cache_key, self.ctx.config.cache_ttl
+        )
         url: str | None = None
         if hit:
             data = cast("dict[str, Any]", cached)
@@ -281,9 +292,10 @@ class CoinPaprikaProvider(Provider):
             await self.ctx.remember(cache_key, data)
 
         quotes = cast("dict[str, Any]", data.get("quotes") or {})
-        # CoinPaprika keys quotes by *uppercase* currency; a non-USD quote request can
-        # still come back under "USD", so fall back rather than reporting nothing.
-        q = cast("dict[str, Any]", quotes.get(quote.upper()) or quotes.get("USD") or {})
+        # CoinPaprika keys quotes by *uppercase* currency. Only the requested currency is
+        # accepted: falling back to USD and still stamping ``quote_currency=EUR`` would
+        # report a dollar price as euros with no FX conversion.
+        q = cast("dict[str, Any]", quotes.get(quote.upper()) or {})
         if not q:
             self.ctx.note_missing(
                 "market.coinpaprika",
@@ -297,6 +309,8 @@ class CoinPaprikaProvider(Provider):
             exchange_timestamp=parse_epoch(data.get("last_updated")),
             url=url,
             cached=hit,
+            fetched_at=cache_fetched_at(cache_age if hit else None),
+            cache_age_seconds=cache_age if hit else None,
             notes=(f"quotes={quote.upper()}", f"paprika_id={coin_id}"),
         )
         self.ctx.record("market:coinpaprika", prov)

@@ -27,6 +27,11 @@ if TYPE_CHECKING:
     import pandas as pd
 
 
+#: Current wire-schema version. Bump on any additive or behavioural shape change so a
+#: consumer can tell a payload written by an older release from a current one.
+SCHEMA_VERSION = "1.2"
+
+
 # --------------------------------------------------------------------------- helpers
 
 
@@ -162,10 +167,22 @@ class Provenance:
     """When tickerkit retrieved it (UTC, aware)."""
 
     exchange_timestamp: datetime | None = None
-    """The provider's own timestamp, when it reports one."""
+    """The provider's own timestamp, when it reports one.
+
+    For OHLCV groups this is the **last candle's open time**, not a fetch clock, so it
+    says how fresh the series is rather than when the request happened. Compare
+    ``fetched_at`` for the latter.
+    """
 
     url: str | None = None
     cached: bool = False
+    cache_age_seconds: float | None = None
+    """How long the cached value had been stored, when served from a cache.
+
+    ``fetched_at`` on a cache hit is the *original* fetch time (when the cache can
+    report it), so this is normally redundant-but-explicit; ``None`` means unknown
+    (e.g. a third-party cache without age reporting, or a fresh fetch).
+    """
     notes: tuple[str, ...] = ()
 
 
@@ -211,6 +228,10 @@ class Market:
     consensus_price: float | None = None
     consensus_method: str | None = None
     consensus_inputs: int = 0
+    consensus_spread_pct: float | None = None
+    """Full spread across priced venues, as a percent of the consensus centre."""
+    consensus_low_confidence: bool = False
+    """True when the venue set was too divergent or too thin to defend the median."""
 
     aggregated_price: float | None = None
     """Price from an aggregator (CoinGecko/CMC), kept separate for reconciliation."""
@@ -261,15 +282,45 @@ class VenueTicker:
     timestamp: datetime | None = None
     is_stale: bool = False
     is_outlier: bool = False
+    """Excluded from the consensus, or deviating beyond the outlier threshold.
+
+    Kept for backwards compatibility. ``is_excluded`` distinguishes a venue that was
+    actually dropped from one that merely deviates.
+    """
+
+    is_excluded: bool = False
+    """Dropped from the consensus because it was an outlier, stale, or skewed."""
+    timestamp_missing: bool = False
+    """The venue published no timestamp, so its freshness cannot be checked."""
+    clock_skew: bool = False
+    """The venue's timestamp is further in the future than ``max_clock_skew_seconds``.
+
+    A clock-skewed source cannot be called fresh, and a negative age would otherwise
+    make it look newer than data fetched now. Such a venue is excluded from the
+    consensus and recorded as a ``clock_skew`` discrepancy.
+    """
+    quote_invalid: bool = False
+    """``bid``/``ask`` were both present but unusable (crossed, zero, or negative).
+
+    ``mid`` is ``None`` in that case; this flag is what makes the omission explicit
+    rather than indistinguishable from a venue that simply publishes no quote.
+    """
     deviation_pct: float | None = None
     deviation_bps: float | None = None
     provenance: Provenance | None = None
 
     @property
     def mid(self) -> float | None:
-        if self.bid is not None and self.ask is not None:
-            return (self.bid + self.ask) / 2
-        return None
+        """Midpoint, or ``None`` when either side is absent or the quote is unusable.
+
+        A crossed (``ask < bid``) or non-positive quote has no meaningful midpoint;
+        returning one would let a broken quote set the venue consensus.
+        """
+        if self.bid is None or self.ask is None:
+            return None
+        if self.bid <= 0 or self.ask <= 0 or self.ask < self.bid:
+            return None
+        return (self.bid + self.ask) / 2
 
     def _json_hook(self) -> dict[str, Any]:
         """Include the derived ``mid``, which is not a dataclass field."""
@@ -492,6 +543,12 @@ class HistoryConsensus:
     #: Per-source mean absolute percent deviation from the consensus close.
     deviations_pct: dict[str, float] = field(default_factory=dict)
     coverage: HistoryCoverage | None = None
+    low_confidence: bool = False
+    """True when fewer than two OHLCV sources survived trimming.
+
+    Mirrors :attr:`Market.consensus_low_confidence`: a single surviving series cannot be
+    cross-checked, so the median is not a defended consensus even when nothing was
+    excluded."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -505,7 +562,7 @@ class HistoryResult:
     consensus: HistoryConsensus | None = None
     generated_at: datetime = field(default_factory=utcnow)
     query: str = ""
-    schema_version: str = "1.0"
+    schema_version: str = SCHEMA_VERSION
 
     @property
     def ohlcv_series(self) -> tuple[HistorySeries, ...]:
@@ -660,6 +717,19 @@ class ProviderError:
     message: str
     detail: str | None = None
     occurred_at: datetime = field(default_factory=utcnow)
+    kind: str = "error"
+    """Coarse classification, so a pipeline need not string-match exception names.
+
+    ``error`` (provider broke), ``unsupported`` (capability or market not offered),
+    ``no_data`` (provider answered but had nothing for this asset), ``throttled``,
+    ``resolution`` (the ticker could not be identified).
+    """
+    capabilities: tuple[Capability, ...] = ()
+    """Every capability one identical failure affected, when several were merged.
+
+    An outage at a venue can hit its ticker, orderbook and trades endpoints with the same
+    message; those are one incident, not three, so they are recorded once here.
+    """
 
 
 
@@ -725,6 +795,16 @@ class RateLimitInfo:
     occurred_at: datetime = field(default_factory=utcnow)
 
 
+#: Missing-field names that mean the result does not carry its core promise.
+_CRITICAL_FIELDS: frozenset[str] = frozenset({"market.price", "history"})
+#: Missing-field names that are not fatal but do make a result less trustworthy.
+_DEGRADING_FIELDS: frozenset[str] = frozenset({"identity.coingecko_id", "history.coverage"})
+# Note ``history.<timeframe>`` (a provider that could not serve a window) is deliberately
+# absent from both sets: one provider failing to serve a range says nothing while another
+# served it. The orchestrator records a bare ``history`` entry only when *no* source
+# produced a usable candle, and that is what ``usable`` tests.
+
+
 @dataclass(frozen=True, slots=True)
 class DataQuality:
     provenance: dict[str, Provenance] = field(default_factory=dict)
@@ -742,8 +822,49 @@ class DataQuality:
 
     @property
     def ok(self) -> bool:
-        """True when no provider failed for this snapshot."""
+        """True when no provider failed for this snapshot.
+
+        This is deliberately narrow: it says nothing about price availability,
+        staleness, exclusions or discrepancies. Use :attr:`status` or :attr:`usable`
+        when deciding whether the data can be trusted.
+        """
         return not self.errors
+
+    @property
+    def usable(self) -> bool:
+        """True when the result carries the value it promises.
+
+        A snapshot without a price (``market.price``) or a history result without any
+        series (``history``) is unusable. An unresolved identity with a venue price is
+        usable but degraded: the price exists, and the identity gap is recorded.
+        """
+        return not any(item.field in _CRITICAL_FIELDS for item in self.missing)
+
+    @property
+    def degraded(self) -> bool:
+        """True when the result is usable but has caveats worth surfacing."""
+        return self.status == "degraded"
+
+    @property
+    def status(self) -> str:
+        """``"ok"``, ``"degraded"`` or ``"failed"``, in decreasing trust order.
+
+        ``degraded`` covers provider failures, throttling, stale venues, excluded
+        outliers and cross-source discrepancies. Non-critical missing fields (e.g. a
+        metric one aggregator does not publish) do not by themselves degrade a result.
+        """
+        if not self.usable:
+            return "failed"
+        if (
+            self.errors
+            or self.rate_limited
+            or self.discrepancies
+            or self.stale_flags
+            or self.excluded_outliers
+            or any(item.field in _DEGRADING_FIELDS for item in self.missing)
+        ):
+            return "degraded"
+        return "ok"
 
     @property
     def throttled(self) -> bool:
@@ -755,6 +876,8 @@ class DataQuality:
             f.name: jsonify(getattr(self, f.name)) for f in fields(self)
         }
         out["ok"] = self.ok
+        out["usable"] = self.usable
+        out["status"] = self.status
         return out
 
 
@@ -777,7 +900,7 @@ class TickerSnapshot:
     onchain: OnchainData | None = None
     generated_at: datetime = field(default_factory=utcnow)
     query: str = ""
-    schema_version: str = "1.0"
+    schema_version: str = SCHEMA_VERSION
 
 
     def to_dict(self) -> dict[str, Any]:
@@ -823,12 +946,17 @@ class TickerSnapshot:
                         "mid": v.mid,
                         "spread": v.spread,
                         "spread_bps": v.spread_bps,
+                        "volume_24h_base": v.volume_24h_base,
                         "volume_24h_quote": v.volume_24h_quote,
                         "timestamp": v.timestamp,
+                        "timestamp_missing": v.timestamp_missing,
                         "is_stale": v.is_stale,
                         "is_outlier": v.is_outlier,
+                        "is_excluded": v.is_excluded,
                         "deviation_pct": v.deviation_pct,
+                        "deviation_bps": v.deviation_bps,
                         "source": v.provenance.source if v.provenance else None,
+                        "cached": v.provenance.cached if v.provenance else None,
                         "fetched_at": v.provenance.fetched_at if v.provenance else None,
                     }
                     for v in self.venues
@@ -963,6 +1091,7 @@ class TickerSnapshot:
 
 
 __all__ = [
+    "SCHEMA_VERSION",
     "Ambiguity",
     "BookLevel",
     "Candle",

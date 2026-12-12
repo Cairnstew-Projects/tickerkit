@@ -61,7 +61,7 @@ class CoinMarketCapProvider(Provider):
         """Resolve the CMC numeric id, preferring an explicit symbol match."""
         symbol = (asset.symbol or normalise_query(asset.query)).upper()
         cache_key = f"cmc:symbol:{symbol}"
-        cached, hit = await self.ctx.cached(cache_key, 3600.0)
+        cached, hit, _cache_age = await self.ctx.cached(cache_key, 3600.0)
         if hit:
             return cast(int | None, cached)
 

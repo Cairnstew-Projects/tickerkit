@@ -147,9 +147,11 @@ def table(headers: list[str], rows: list[list[str]], *, indent: str = "") -> str
     return "\n".join(lines)
 
 
-def _flag(*, stale: bool = False, outlier: bool = False) -> str:
+def _flag(*, stale: bool = False, outlier: bool = False, excluded: bool = False) -> str:
     marks: list[str] = []
-    if outlier:
+    if excluded:
+        marks.append("EXCLUDED")
+    elif outlier:
         marks.append("OUTLIER")
     if stale:
         marks.append("STALE")
@@ -170,6 +172,13 @@ def summary_block(snap: TickerSnapshot, *, indent: str = "") -> str:
     ]
     if market.consensus_method:
         lines.append(f"consensus    {market.consensus_method}")
+    if market.consensus_low_confidence:
+        spread = (
+            f" (venue spread {market.consensus_spread_pct:.2f}%)"
+            if market.consensus_spread_pct is not None
+            else ""
+        )
+        lines.append(f"confidence   LOW{spread}")
     if market.change_24h_pct is not None:
         lines.append(f"24h change   {fmt_pct(market.change_24h_pct)}")
     if market.market_cap is not None:
@@ -201,7 +210,8 @@ def summary_block(snap: TickerSnapshot, *, indent: str = "") -> str:
             f"   ({snap.onchain.defillama_slug})"
         )
     errors = len(dq.errors)
-    lines.append(f"quality      {'no errors' if errors == 0 else plural(errors, 'error')}")
+    detail = "no errors" if errors == 0 else plural(errors, "error")
+    lines.append(f"quality      {dq.status} ({detail})")
     return "\n".join(indent + line for line in lines)
 
 
@@ -218,7 +228,7 @@ def venues_table(snap: TickerSnapshot, *, indent: str = "") -> str:
             fmt_bps(v.spread_bps),
             fmt_pct(v.deviation_pct, signed=True),
             fmt_age(v.timestamp),
-            _flag(stale=v.is_stale, outlier=v.is_outlier),
+            _flag(stale=v.is_stale, outlier=v.is_outlier, excluded=v.is_excluded),
         ]
         for v in snap.venues
     ]
@@ -324,8 +334,10 @@ def quality_block(snap: QualityCarrier, *, indent: str = "") -> str:
         # Throttles already have a dedicated, richer line above.
         if err.exception_type == "RateLimitExceeded":
             continue
-        lines.append(f"error        [{err.provider}/{err.capability}] "
-                     f"{err.exception_type}: {err.message}")
+        scope = "/".join(str(c) for c in (err.capabilities or (err.capability,)))
+        kind = "" if err.kind == "error" else f"{err.kind} "
+        lines.append(f"error        [{err.provider}/{scope}] "
+                     f"{kind}{err.exception_type}: {err.message}")
     for skipped in dq.providers_skipped:
         lines.append(f"skipped      {skipped.provider}: {skipped.reason}")
     for disc in dq.discrepancies:
@@ -573,6 +585,7 @@ def history_flat_metrics(result: HistoryResult) -> dict[str, Any]:
         "consensus_method": consensus.method if consensus else None,
         "consensus_inputs": len(consensus.inputs) if consensus else 0,
         "consensus_candles": len(consensus.candles) if consensus else 0,
+        "consensus_low_confidence": consensus.low_confidence if consensus else None,
         "first_candle": first,
         "last_candle": last,
         "coverage_complete": coverage.complete if coverage else None,
@@ -582,6 +595,9 @@ def history_flat_metrics(result: HistoryResult) -> dict[str, Any]:
         "error_count": len(result.data_quality.errors),
         "missing_count": len(result.data_quality.missing),
         "discrepancy_count": len(result.data_quality.discrepancies),
+        "status": result.data_quality.status,
+        "usable": result.data_quality.usable,
+        "degraded": result.data_quality.degraded,
         "generated_at": result.generated_at,
     }
 
@@ -623,7 +639,9 @@ def to_records(snap: TickerSnapshot) -> dict[str, list[dict[str, Any]]]:
     """Normalised row lists for the tabular sections — no pandas required.
 
     Keys mirror :meth:`TickerSnapshot.to_dataframes`, but these are plain dicts so a
-    pipeline can consume them without importing pandas.
+    pipeline can consume them without importing pandas. Every row that has a provenance
+    object carries its ``source``/``fetched_at``; ``trades`` do not, because
+    :class:`~tickerkit.models.Trade` has no provenance of its own.
     """
     records: dict[str, list[dict[str, Any]]] = {}
 
@@ -634,15 +652,19 @@ def to_records(snap: TickerSnapshot) -> dict[str, list[dict[str, Any]]]:
             "quote_currency": v.quote_currency,
             "bid": v.bid,
             "ask": v.ask,
-            "mid": v.mid,
             "last": v.last,
+            "mid": v.mid,
             "spread": v.spread,
             "spread_bps": v.spread_bps,
+            "volume_24h_base": v.volume_24h_base,
             "volume_24h_quote": v.volume_24h_quote,
             "timestamp": v.timestamp,
+            "timestamp_missing": v.timestamp_missing,
             "is_stale": v.is_stale,
             "is_outlier": v.is_outlier,
+            "is_excluded": v.is_excluded,
             "deviation_pct": v.deviation_pct,
+            "deviation_bps": v.deviation_bps,
             "source": v.provenance.source if v.provenance else None,
             "fetched_at": v.provenance.fetched_at if v.provenance else None,
         }
@@ -663,6 +685,8 @@ def to_records(snap: TickerSnapshot) -> dict[str, list[dict[str, Any]]]:
             "levels_bid": len(b.bids),
             "levels_ask": len(b.asks),
             "timestamp": b.timestamp,
+            "source": b.provenance.source if b.provenance else None,
+            "fetched_at": b.provenance.fetched_at if b.provenance else None,
         }
         for b in snap.orderbooks
     ]
@@ -693,6 +717,8 @@ def to_records(snap: TickerSnapshot) -> dict[str, list[dict[str, Any]]]:
                 "low": candle.low,
                 "close": candle.close,
                 "volume": candle.volume,
+                "source": series.provenance.source if series.provenance else None,
+                "fetched_at": series.provenance.fetched_at if series.provenance else None,
             })
     records["ohlcv"] = ohlcv
 
@@ -708,6 +734,8 @@ def to_records(snap: TickerSnapshot) -> dict[str, list[dict[str, Any]]]:
             "index_price": d.index_price,
             "basis": d.basis,
             "timestamp": d.timestamp,
+            "source": d.provenance.source if d.provenance else None,
+            "fetched_at": d.provenance.fetched_at if d.provenance else None,
         }
         for d in snap.derivatives
     ]
@@ -727,7 +755,10 @@ def flat_metrics(snap: TickerSnapshot) -> dict[str, Any]:
     spreads = [v.spread_bps for v in snap.venues if v.spread_bps is not None]
     funding = [d.funding_rate for d in snap.derivatives if d.funding_rate is not None]
     oi = [d.open_interest_quote for d in snap.derivatives if d.open_interest_quote is not None]
-    agg_prov = m.provenance.get("aggregated")
+    # `market:price` is the provenance of the number actually in `price` (consensus or
+    # aggregator); `market:aggregated_price` is always the aggregator's, for comparison.
+    agg_prov = m.provenance.get("market:aggregated_price") or m.provenance.get("aggregated")
+    price_prov = m.provenance.get("market:price") or agg_prov
 
     return {
         "symbol": snap.identity.symbol,
@@ -739,6 +770,8 @@ def flat_metrics(snap: TickerSnapshot) -> dict[str, Any]:
         "aggregated_price": m.aggregated_price,
         "consensus_inputs": m.consensus_inputs,
         "consensus_method": m.consensus_method,
+        "consensus_spread_pct": m.consensus_spread_pct,
+        "consensus_low_confidence": m.consensus_low_confidence,
         "change_24h_pct": m.change_24h_pct,
         "volume_24h": m.volume_24h,
         "market_cap": m.market_cap,
@@ -762,8 +795,12 @@ def flat_metrics(snap: TickerSnapshot) -> dict[str, Any]:
         "missing_count": len(dq.missing),
         "ambiguity_count": len(dq.ambiguities),
         "providers_used": ",".join(dq.providers_used),
-        "price_source": agg_prov.source if agg_prov else None,
-        "price_fetched_at": agg_prov.fetched_at if agg_prov else None,
+        "status": dq.status,
+        "usable": dq.usable,
+        "degraded": dq.degraded,
+        "price_source": price_prov.source if price_prov else None,
+        "price_fetched_at": price_prov.fetched_at if price_prov else None,
+        "aggregated_price_source": agg_prov.source if agg_prov else None,
         "generated_at": snap.generated_at,
     }
 

@@ -73,11 +73,23 @@ class ConfigurationError(TickerKitError):
     """Invalid configuration supplied by the caller."""
 
 
+class StaleQueryError(TickerKitError):
+    """A stored query is older than the caller's freshness bound."""
+
+    def __init__(self, label: str, age_seconds: float, max_age_seconds: float) -> None:
+        super().__init__(
+            f"{label} is {age_seconds:.0f}s old (max {max_age_seconds:g}s)"
+        )
+        self.age_seconds = age_seconds
+        self.max_age_seconds = max_age_seconds
+
+
 __all__ = [
     "ConfigurationError",
     "ProviderError",
     "RateLimitExceeded",
     "ResolutionError",
+    "StaleQueryError",
     "TickerKitError",
     "UnsupportedCapability",
 ]

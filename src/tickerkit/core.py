@@ -22,6 +22,7 @@ from .http import HttpClient, RateLimiter
 from .models import (
     DataQuality,
     DerivativesData,
+    Discrepancy,
     HistoryCoverage,
     HistoryRequest,
     HistoryResult,
@@ -314,7 +315,6 @@ class TickerKit:
         http: HttpClient,
         overrides: dict[str, Any],
     ) -> TickerSnapshot:
-        started = utcnow()
         asset, quality = await self._resolve(ticker, config, http, overrides)
         contexts, providers, skipped = self._make_providers(config, http)
 
@@ -344,6 +344,8 @@ class TickerKit:
         onchain: OnchainData | None = None
         identity: Identity | None = None
         markets: list[Market] = []
+        #: Providers that returned at least one usable value, by provider name.
+        contributed: set[str] = set()
 
         for (name, capability), outcome in zip(plan, results, strict=True):
             context = contexts[name]
@@ -353,6 +355,9 @@ class TickerKit:
             value = outcome
             if value is None:
                 continue
+            if _is_empty_value(value):
+                continue
+            contributed.add(name)
             if capability is Capability.META:
                 if isinstance(value, Identity):
                     identity = identity or value
@@ -373,6 +378,10 @@ class TickerKit:
                 onchain = onchain or value
 
         try:
+            # Stamp the result after every fetch has completed. ``generated_at`` is what
+            # consumers compare provider timestamps against; using the start time made
+            # data fetched during assembly look like it came from the future.
+            now = utcnow()
             snapshot = self._build_snapshot(
                 config=config,
                 query=ticker,
@@ -386,11 +395,12 @@ class TickerKit:
                 derivatives=tuple(derivatives),
                 onchain=onchain,
                 contexts=contexts,
+                contributed=contributed,
                 resolution_quality=quality,
                 skipped=skipped,
-                generated_at=started,
+                generated_at=now,
             )
-            return apply_consensus(snapshot, config, utcnow())
+            return apply_consensus(snapshot, config, now)
         finally:
             await _aclose_providers(providers.values())
 
@@ -406,7 +416,6 @@ class TickerKit:
         request: HistoryRequest,
     ) -> HistoryResult:
         """Fan the request out to every history-capable provider, then cross-reference."""
-        started = utcnow()
         contexts, providers, skipped = self._make_providers(
             config, http, Capability.HISTORY
         )
@@ -422,12 +431,16 @@ class TickerKit:
             return_exceptions=True,
         )
         series: list[HistorySeries] = []
+        contributed: set[str] = set()
         for name, outcome in zip(providers, results, strict=True):
             context = contexts[name]
             if isinstance(outcome, BaseException):
                 context.note_error(name, Capability.HISTORY, outcome)
                 continue
-            series.extend(_as_series(outcome))
+            provider_series = _as_series(outcome)
+            if provider_series:
+                contributed.add(name)
+                series.extend(provider_series)
 
         try:
             return self._build_history_result(
@@ -437,9 +450,10 @@ class TickerKit:
                 request=request,
                 series=tuple(series),
                 contexts=contexts,
+                contributed=contributed,
                 resolution_quality=resolution_quality,
                 skipped=skipped,
-                generated_at=started,
+                generated_at=utcnow(),
             )
         finally:
             await _aclose_providers(providers.values())
@@ -453,6 +467,7 @@ class TickerKit:
         request: HistoryRequest,
         series: tuple[HistorySeries, ...],
         contexts: dict[str, ProviderContext],
+        contributed: set[str],
         resolution_quality: DataQuality,
         skipped: list[SkippedProvider],
         generated_at: datetime,
@@ -462,14 +477,17 @@ class TickerKit:
         all_missing: list[MissingField] = list(resolution_quality.missing)
         all_ambiguities = list(resolution_quality.ambiguities)
         all_throttled: list[RateLimitInfo] = list(resolution_quality.rate_limited)
-        used: list[str] = []
+        all_discrepancies: list[Discrepancy] = list(resolution_quality.discrepancies)
+        used: list[str] = list(resolution_quality.providers_used)
         for name, context in contexts.items():
             all_provenance.update(context.provenance)
             all_errors.extend(context.errors)
             all_missing.extend(context.missing)
             all_ambiguities.extend(context.ambiguities)
             all_throttled.extend(context.rate_limited)
-            used.append(name)
+            all_discrepancies.extend(context.discrepancies)
+            if name in contributed and name not in used:
+                used.append(name)
 
         # Safety net: a returned series is evidence of a source even if its provider
         # forgot to record provenance, so every series stays traceable.
@@ -481,16 +499,27 @@ class TickerKit:
                 recorded.add(prov.source)
 
         consensus, discrepancies = build_history_consensus(series, config, request)
-        references = tuple(s for s in series if s.kind != "ohlcv")
+        references = tuple(
+            s
+            for s in series
+            if s.kind != "ohlcv" and config.is_quote_equivalent(s.quote_currency)
+        )
         discrepancies = discrepancies + cross_check_references(
             consensus, references, config.history_discrepancy_pct
         )
+        discrepancies = discrepancies + tuple(all_discrepancies)
 
-        if not series:
+        # "No series" is not the only way to come back empty: a provider can return a
+        # series object with zero candles for a window it cannot serve. That used to slip
+        # past this check, so a candleless result reported ``status: "ok"``. Any candle
+        # from any source counts as usable history; nothing at all is a failure.
+        has_candles = any(item.candles for item in series)
+        if not has_candles:
             all_missing.append(
                 _missing(
                     "history",
-                    f"no provider returned a {request.timeframe} series for this asset",
+                    f"no provider returned a usable {request.timeframe} series "
+                    "for this asset",
                 )
             )
         elif consensus is not None and consensus.coverage is not None:
@@ -512,7 +541,7 @@ class TickerKit:
         )
         quality = DataQuality(
             provenance=all_provenance,
-            errors=tuple(all_errors),
+            errors=_dedupe_errors(all_errors),
             rate_limited=_dedupe_throttled(all_throttled),
             ambiguities=tuple(all_ambiguities),
             discrepancies=tuple(discrepancies),
@@ -616,6 +645,7 @@ class TickerKit:
         # collected from there. Reading a local list that nothing ever appends to silently
         # dropped every resolution error, which surfaced as an unidentified asset with a
         # real venue price and zero recorded errors.
+        discrepancies: list[Discrepancy] = []
         for context in contexts.values():
             errors.extend(context.errors)
             missing.extend(context.missing)
@@ -623,6 +653,7 @@ class TickerKit:
             # comes back unidentified, so it must reach the snapshot's quality block
             # just as the matching error does.
             rate_limited.extend(context.rate_limited)
+            discrepancies.extend(context.discrepancies)
 
         # Only add the overall "nothing identified this ticker" note when no provider
         # already reported why; otherwise the same fact is recorded twice.
@@ -638,8 +669,9 @@ class TickerKit:
             errors=tuple(errors),
             rate_limited=_dedupe_throttled(rate_limited),
             ambiguities=tuple(ambiguities),
+            discrepancies=tuple(discrepancies),
             missing=tuple(dict.fromkeys(missing)),
-            providers_used=tuple(resolvers),
+            providers_used=tuple(name for name, _contribution in contributions),
             providers_skipped=tuple(skipped),
         )
         return merged, quality
@@ -661,6 +693,7 @@ class TickerKit:
         derivatives: tuple[DerivativesData, ...],
         onchain: OnchainData | None,
         contexts: dict[str, ProviderContext],
+        contributed: set[str],
         resolution_quality: DataQuality,
         skipped: list[SkippedProvider],
         generated_at: Any,
@@ -677,70 +710,57 @@ class TickerKit:
             contract_address=asset.contract_address,
             asset_platform_id=asset.asset_platform_id,
         )
-        # Merge aggregator markets: CoinGecko is primary, CMC fills gaps.
-        market_provenance: dict[str, Provenance] = dict(resolution_quality.provenance)
-        for m in markets:
-            market_provenance.update(m.provenance)
-
-        base = markets[0] if markets else Market(quote_currency=quote)
-
-        market = Market(
-            quote_currency=quote,
-            consensus_price=base.consensus_price,
-            consensus_method=base.consensus_method,
-            consensus_inputs=base.consensus_inputs,
-            aggregated_price=base.aggregated_price,
-            change_24h=base.change_24h,
-            change_24h_pct=base.change_24h_pct,
-            high_24h=base.high_24h,
-            low_24h=base.low_24h,
-            volume_24h=base.volume_24h,
-            market_cap=base.market_cap,
-            fdv=base.fdv,
-            circulating_supply=base.circulating_supply,
-            total_supply=base.total_supply,
-            max_supply=base.max_supply,
-            ath=base.ath,
-            ath_date=base.ath_date,
-            ath_change_pct=base.ath_change_pct,
-            atl=base.atl,
-            atl_date=base.atl_date,
-            atl_change_pct=base.atl_change_pct,
-            provenance=market_provenance,
+        # Merge aggregator markets field by field: every provider is consulted in
+        # priority order, and a field that is None in the primary source is filled from
+        # the next one that publishes it. Provenance records the winning source per field
+        # rather than merely which providers answered.
+        market, market_provenance = _merge_markets(
+            markets, quote, resolution_quality.provenance
         )
+        aggregator_discrepancies = _aggregator_disagreements(
+            markets, config.aggregator_check_pct
+        )
+        coherence_discrepancies = _market_coherence_discrepancies(market_provenance)
 
         all_provenance = dict(market_provenance)
         all_errors: list[ProviderError] = list(resolution_quality.errors)
         all_missing: list[MissingField] = list(resolution_quality.missing)
         all_ambiguities = list(resolution_quality.ambiguities)
         all_throttled: list[RateLimitInfo] = list(resolution_quality.rate_limited)
-        used: list[str] = []
+        all_discrepancies: list[Discrepancy] = list(resolution_quality.discrepancies)
+        # ``providers_used`` means "contributed at least one usable value", not
+        # "was constructed". A provider that errored on every capability is not used.
+        used: list[str] = list(resolution_quality.providers_used)
         for name, context in contexts.items():
             all_provenance.update(context.provenance)
             all_errors.extend(context.errors)
             all_missing.extend(context.missing)
             all_ambiguities.extend(context.ambiguities)
             all_throttled.extend(context.rate_limited)
-            used.append(name)
+            all_discrepancies.extend(context.discrepancies)
+            if name in contributed and name not in used:
+                used.append(name)
 
         quality = DataQuality(
             provenance=all_provenance,
-            errors=tuple(all_errors),
+            errors=_dedupe_errors(all_errors),
             rate_limited=_dedupe_throttled(all_throttled),
             ambiguities=tuple(all_ambiguities),
-            missing=tuple(all_missing),
+            discrepancies=(
+                *all_discrepancies,
+                *aggregator_discrepancies,
+                *coherence_discrepancies,
+            ),
+            missing=tuple(dict.fromkeys(all_missing)),
             providers_used=tuple(dict.fromkeys(used)),
             providers_skipped=_dedupe_skipped(
                 [*resolution_quality.providers_skipped, *skipped]
             ),
         )
 
-        if market.price is None:
-            quality = replace(
-                quality,
-                missing=(*quality.missing,
-                         _missing("market.price", "no provider returned a usable price")),
-            )
+        # ``market.price`` is final only after venue reconciliation runs; the missing-
+        # price explanation is added there so a venue-only snapshot is not marked as
+        # priceless before the consensus has been computed.
 
         # Whatever route the snapshot took, an unidentified asset must say so. Without
         # this a transient provider hiccup could yield a snapshot with a price (from the
@@ -839,6 +859,7 @@ def _resolution_error(ticker: str, message: str) -> ProviderError:
         capability=Capability.RESOLVE,
         exception_type="ResolutionError",
         message=f"{ticker!r}: {message}",
+        kind="resolution",
     )
 
 
@@ -894,6 +915,30 @@ def _dedupe_skipped(items: list[SkippedProvider]) -> tuple[SkippedProvider, ...]
             seen.add(key)
             out.append(item)
     return tuple(out)
+
+
+def _dedupe_errors(items: list[ProviderError]) -> tuple[ProviderError, ...]:
+    """Collapse one incident recorded once per capability.
+
+    A venue whose ticker, orderbook and trades endpoints all answer the same error is a
+    single outage, but the orchestrator fans out per capability and used to record it
+    three times. Merging on (provider, kind, exception type, message) keeps one record
+    and folds every affected capability into ``capabilities``.
+    """
+    merged: dict[tuple[str, str, str, str], ProviderError] = {}
+    order: list[tuple[str, str, str, str]] = []
+    for item in items:
+        key = (item.provider, item.kind, item.exception_type, item.message)
+        if key not in merged:
+            merged[key] = item
+            order.append(key)
+            continue
+        previous = merged[key]
+        capabilities = tuple(
+            dict.fromkeys((*previous.capabilities, previous.capability, item.capability))
+        )
+        merged[key] = replace(previous, capabilities=capabilities)
+    return tuple(merged[key] for key in order)
 
 
 def _as_tuple(value: object) -> tuple[str, ...] | None:
@@ -962,6 +1007,173 @@ def _coverage_reason(coverage: HistoryCoverage) -> str:
     first = coverage.first.isoformat() if coverage.first else "?"
     last = coverage.last.isoformat() if coverage.last else "?"
     return f"requested window not fully covered: {detail} (covered {first} .. {last})"
+
+
+def _is_empty_value(value: object) -> bool:
+    """True for an empty tuple/list, which is a provider's "nothing to report"."""
+    return isinstance(value, (tuple, list)) and not value
+
+
+#: Market fields merged across aggregators, in precedence order. Consensus fields are
+#: handled separately because they are recomputed by :mod:`tickerkit.reconcile`.
+_MARKET_MERGE_FIELDS: tuple[str, ...] = (
+    "aggregated_price",
+    "change_24h",
+    "change_24h_pct",
+    "high_24h",
+    "low_24h",
+    "volume_24h",
+    "market_cap",
+    "fdv",
+    "circulating_supply",
+    "total_supply",
+    "max_supply",
+    "ath",
+    "ath_date",
+    "ath_change_pct",
+    "atl",
+    "atl_date",
+    "atl_change_pct",
+)
+
+#: Field groups that are derived from one source and lose meaning when mixed. Merging
+#: is still field-by-field (so a hole can be filled), but if a group ends up spanning
+#: providers the snapshot records a discrepancy rather than pretending the numbers are
+#: mutually consistent.
+_MARKET_COHERENCE_BLOCKS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("24h change", ("change_24h", "change_24h_pct")),
+    ("all-time high", ("ath", "ath_date", "ath_change_pct")),
+    ("all-time low", ("atl", "atl_date", "atl_change_pct")),
+)
+
+
+def _market_coherence_discrepancies(
+    provenance: dict[str, Provenance],
+) -> tuple[Discrepancy, ...]:
+    """Report derived market fields that were merged from different providers."""
+    out: list[Discrepancy] = []
+    for label, fields in _MARKET_COHERENCE_BLOCKS:
+        sources = {
+            field: provenance[f"market:{field}"].source
+            for field in fields
+            if f"market:{field}" in provenance
+        }
+        distinct = sorted(set(sources.values()))
+        if len(distinct) < 2:
+            continue
+        detail = "; ".join(f"{field}={source}" for field, source in sources.items())
+        out.append(
+            Discrepancy(
+                kind="market_field_source_mismatch",
+                detail=(
+                    f"{label} fields come from different sources, so they may not be "
+                    f"mutually consistent: {detail}"
+                ),
+                left_source=", ".join(distinct),
+            )
+        )
+    return tuple(out)
+
+
+def _market_source(market: Market) -> Provenance | None:
+    """A representative provenance for a provider's :class:`Market`."""
+    for provenance in market.provenance.values():
+        return provenance
+    return None
+
+
+def _merge_markets(
+    markets: Sequence[Market],
+    quote: str,
+    base_provenance: dict[str, Provenance],
+) -> tuple[Market, dict[str, Provenance]]:
+    """Merge aggregator markets field by field, first non-``None`` value wins.
+
+    A lower-priority provider is only consulted for fields the higher-priority provider
+    left ``None``. Unlike the previous ``markets[0]`` behaviour, a field fetched by a
+    second source is never silently discarded. ``provenance`` records the winning source
+    per field (``market:<field>``) alongside the source-group keys.
+    """
+    provenance: dict[str, Provenance] = dict(base_provenance)
+    values: dict[str, Any] = {}
+    contributing: set[int] = set()
+
+    for index, market in enumerate(markets):
+        source = _market_source(market)
+        contributed = False
+        for name in _MARKET_MERGE_FIELDS:
+            if name in values:
+                continue
+            value = getattr(market, name)
+            if value is None:
+                continue
+            values[name] = value
+            contributed = True
+            if source is not None:
+                provenance[f"market:{name}"] = source
+        if contributed:
+            contributing.add(index)
+
+    # A provider may already fill the consensus fields (tests and future providers do);
+    # reconciliation overwrites them later, so first non-None is fine here.
+    for name in ("consensus_price", "consensus_method"):
+        if name in values:
+            continue
+        for market in markets:
+            value = getattr(market, name)
+            if value is not None:
+                values[name] = value
+                break
+    values.setdefault(
+        "consensus_inputs", markets[0].consensus_inputs if markets else 0
+    )
+
+    for index in sorted(contributing):
+        provenance.update(markets[index].provenance)
+
+    values["provenance"] = provenance
+    return replace(Market(quote_currency=quote), **values), provenance
+
+
+def _aggregator_disagreements(
+    markets: Sequence[Market], threshold_pct: float
+) -> tuple[Discrepancy, ...]:
+    """Record aggregator prices that disagree with the highest-priority aggregator.
+
+    Price disagreement between CoinGecko/CoinPaprika/CMC is a data-quality fact that
+    used to be thrown away with the discarded ``Market`` objects.
+    """
+    priced: list[tuple[str, float]] = []
+    for market in markets:
+        price = market.aggregated_price
+        if price is None or price <= 0:
+            continue
+        source = _market_source(market)
+        priced.append((source.source if source else "aggregator", price))
+    if len(priced) < 2:
+        return ()
+
+    primary_source, primary_price = priced[0]
+    discrepancies: list[Discrepancy] = []
+    for source, price in priced[1:]:
+        deviation = (price - primary_price) / primary_price * 100.0
+        if abs(deviation) <= threshold_pct:
+            continue
+        discrepancies.append(
+            Discrepancy(
+                kind="aggregator_disagreement",
+                detail=(
+                    f"{source} price {price:.10g} deviates {deviation:+.3f}% from "
+                    f"{primary_source} {primary_price:.10g}"
+                ),
+                left_source=source,
+                left_value=price,
+                right_source=primary_source,
+                right_value=primary_price,
+                deviation_pct=deviation,
+            )
+        )
+    return tuple(discrepancies)
 
 
 __all__ = ["TickerKit", "capability_set"]

@@ -277,3 +277,21 @@ class TestDegradation:
         assert market.price is not None
         assert market.market_cap is not None
         await http.aclose()
+
+class TestCurrencyIntegrity:
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_usd_quote_is_not_relabelled_as_eur(self) -> None:
+        """A missing EUR block must be missing, not a USD price stamped EUR."""
+        _mock_resolve()
+        respx.get(f"{PAPRIKA_URL}/tickers/btc-bitcoin").mock(
+            return_value=httpx.Response(200, json=load_fixture("coinpaprika_ticker_btc.json"))
+        )
+        _config, http, ctx = _ctx(quote_currency="EUR")
+        provider = CoinPaprikaProvider(ctx)
+
+        assert await provider.fetch_market(ResolvedAsset(query="BTC", symbol="BTC")) is None
+        assert any(
+            "no EUR quote block" in m.reason for m in ctx.missing
+        )
+        await http.aclose()

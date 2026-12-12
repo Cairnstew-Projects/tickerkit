@@ -61,7 +61,7 @@ from ..models import (
 )
 from ..normalise import epoch_s_to_utc
 from ..resolve import ResolvedAsset, normalise_query
-from .base import Provider, provenance_for
+from .base import Provider, cache_fetched_at, provenance_for
 
 BASE_URL = "https://api.llama.fi"
 
@@ -101,23 +101,29 @@ class DefiLlamaProvider(Provider):
     def available(cls, config: Config) -> tuple[bool, str | None]:
         return True, None
 
-    async def _protocols(self) -> list[dict[str, Any]]:
-        cached, hit = await self.ctx.cached("defillama:protocols", _PROTOCOLS_TTL)
+    async def _protocols(
+        self,
+    ) -> tuple[list[dict[str, Any]], bool, float | None]:
+        cached, hit, cache_age = await self.ctx.cached(
+            "defillama:protocols", _PROTOCOLS_TTL
+        )
         if hit:
-            return cast(list[dict[str, Any]], cached)
+            return cast(list[dict[str, Any]], cached), True, cache_age
         await self.ctx.throttle()
         rows = _as_rows(await self.ctx.http.get_json(f"{BASE_URL}/protocols"))
         await self.ctx.remember("defillama:protocols", rows, _PROTOCOLS_TTL)
-        return rows
+        return rows, False, None
 
-    async def _chains(self) -> list[dict[str, Any]]:
-        cached, hit = await self.ctx.cached("defillama:chains", _CHAINS_TTL)
+    async def _chains(
+        self,
+    ) -> tuple[list[dict[str, Any]], bool, float | None]:
+        cached, hit, cache_age = await self.ctx.cached("defillama:chains", _CHAINS_TTL)
         if hit:
-            return cast(list[dict[str, Any]], cached)
+            return cast(list[dict[str, Any]], cached), True, cache_age
         await self.ctx.throttle()
         rows = _as_rows(await self.ctx.http.get_json(f"{BASE_URL}/v2/chains"))
         await self.ctx.remember("defillama:chains", rows, _CHAINS_TTL)
-        return rows
+        return rows, False, None
 
     # -- resolve ----------------------------------------------------------------------
 
@@ -131,8 +137,10 @@ class DefiLlamaProvider(Provider):
         symbol = normalise_query(query)
         asset = ResolvedAsset(query=query, symbol=symbol)
 
-        protocols = await self._protocols()
-        exact = [r for r in protocols if str(r.get("symbol") or "").upper() == symbol]
+        protocols, resolve_hit, resolve_age = await self._protocols()
+        exact = [
+            r for r in protocols if str(r.get("symbol") or "").upper() == symbol
+        ]
         named = [r for r in exact if str(r.get("name") or "").upper() == symbol]
         # A symbol shared by many protocols is not a resolution; only accept a unique
         # match, otherwise TVL would be arbitrary.
@@ -156,6 +164,9 @@ class DefiLlamaProvider(Provider):
                 source="defillama:/protocols",
                 capability=Capability.RESOLVE,
                 url=f"{BASE_URL}/protocols",
+                cached=resolve_hit,
+                fetched_at=cache_fetched_at(resolve_age if resolve_hit else None),
+                cache_age_seconds=resolve_age if resolve_hit else None,
             ),
         )
         return asset.with_defillama(slug)
@@ -219,7 +230,7 @@ class DefiLlamaProvider(Provider):
         if not gecko_id:
             return None
         try:
-            rows = await self._chains()
+            rows, hit, cache_age = await self._chains()
         except Exception as exc:
             self.ctx.note_missing(
                 "onchain.chains", f"DefiLlama /v2/chains failed: {type(exc).__name__}"
@@ -235,6 +246,9 @@ class DefiLlamaProvider(Provider):
                 source="defillama:/v2/chains",
                 capability=Capability.ONCHAIN,
                 url=f"{BASE_URL}/v2/chains",
+                cached=hit,
+                fetched_at=cache_fetched_at(cache_age if hit else None),
+                cache_age_seconds=cache_age if hit else None,
             ),
         )
 
@@ -254,7 +268,7 @@ class DefiLlamaProvider(Provider):
         strongly preferable to a wrong one.
         """
         try:
-            rows = await self._protocols()
+            rows, _hit, _cache_age = await self._protocols()
         except Exception as exc:
             self.ctx.note_missing(
                 "onchain", f"DefiLlama /protocols failed: {type(exc).__name__}"
@@ -351,7 +365,7 @@ class DefiLlamaProvider(Provider):
     async def _category_hint(self, asset: ResolvedAsset) -> str | None:
         """Category from ``/protocols``; the parent endpoint often omits it."""
         try:
-            rows = await self._protocols()
+            rows, _hit, _cache_age = await self._protocols()
         except Exception:
             return None
         gecko_id = asset.coingecko_id
@@ -386,21 +400,23 @@ class DefiLlamaProvider(Provider):
             capability=Capability.ONCHAIN,
             url=url,
         )
-        self.ctx.record("onchain", prov)
-
-        chains = _chain_breakdown(data)
 
         # Guard against answering with a protocol that is not this asset: reporting
         # another protocol's TVL under this symbol would be a wrong number, not a
-        # missing one, so it is surfaced rather than trusted.
+        # missing one. Reject the candidate outright (so ``_protocol_tvl_for`` can try
+        # the next slug) rather than recording the number and a caveat beside it.
         remote_symbol = str(data.get("symbol") or "").upper()
         want_symbol = (asset.symbol or "").upper()
         if remote_symbol and want_symbol and remote_symbol != want_symbol:
             self.ctx.note_missing(
                 "onchain.protocol_scope",
                 f"DefiLlama slug {slug!r} reports symbol {remote_symbol!r}, "
-                f"not {want_symbol!r}; its TVL is not this asset's",
+                f"not {want_symbol!r}; its TVL is not this asset's and was rejected",
             )
+            return None
+
+        self.ctx.record("onchain", prov)
+        chains = _chain_breakdown(data)
 
         category = data.get("category")
         return _ProtocolResult(

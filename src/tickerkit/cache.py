@@ -35,6 +35,7 @@ from typing import Any, Protocol, runtime_checkable
 class CacheEntry:
     value: Any
     expires_at: float
+    created_at: float
 
 
 @runtime_checkable
@@ -54,6 +55,20 @@ class Cache(Protocol):
         ...
 
 
+@runtime_checkable
+class CacheWithAge(Cache, Protocol):
+    """A cache that can report how long a hit has been stored.
+
+    Optional on purpose: a third-party cache implementing only :class:`Cache` keeps
+    working. Callers that want provenance age probe for this protocol and fall back to
+    "unknown age" rather than refusing the cache.
+    """
+
+    async def get_meta(self, key: str) -> tuple[Any | None, float | None]:
+        """Return ``(value, age_seconds)``; age is ``None`` when unknown/missing."""
+        ...
+
+
 class MemoryCache:
     """TTL cache guarded by an ``asyncio.Lock``.
 
@@ -68,18 +83,26 @@ class MemoryCache:
         self._lock = asyncio.Lock()
 
     async def get(self, key: str) -> Any | None:
+        value, _age = await self.get_meta(key)
+        return value
+
+    async def get_meta(self, key: str) -> tuple[Any | None, float | None]:
         async with self._lock:
             entry = self._data.get(key)
             if entry is None:
-                return None
+                return None, None
             if entry.expires_at <= time.monotonic():
                 self._data.pop(key, None)
-                return None
-            return entry.value
+                return None, None
+            return entry.value, max(0.0, time.time() - entry.created_at)
 
     async def set(self, key: str, value: Any, ttl: float) -> None:
         async with self._lock:
-            self._data[key] = CacheEntry(value=value, expires_at=time.monotonic() + ttl)
+            self._data[key] = CacheEntry(
+                value=value,
+                expires_at=time.monotonic() + ttl,
+                created_at=time.time(),
+            )
 
     async def clear(self) -> None:
         async with self._lock:
@@ -96,6 +119,9 @@ class NullCache:
 
     async def get(self, key: str) -> Any | None:
         return None
+
+    async def get_meta(self, key: str) -> tuple[Any | None, float | None]:
+        return None, None
 
     async def set(self, key: str, value: Any, ttl: float) -> None:
         return None
@@ -134,7 +160,7 @@ def _encode(value: Any) -> tuple[str, str]:
     """
     try:
         return (
-            json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=True),
+            json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False),
             "json",
         )
     except (TypeError, ValueError):
@@ -246,6 +272,11 @@ class SQLiteCache:
     # -- protocol -----------------------------------------------------------
 
     async def get(self, key: str) -> Any | None:
+        value, _age = await self.get_meta(key)
+        return value
+
+    async def get_meta(self, key: str) -> tuple[Any | None, float | None]:
+        """Return ``(value, age_seconds)``; age is ``None`` when unknown/missing."""
         now = _now_ms()
         with self._lock:
             row = self._conn.execute(
@@ -253,16 +284,17 @@ class SQLiteCache:
                 (key,),
             ).fetchone()
             if row is None:
-                return None
+                return None, None
             if row["ttl"] >= 0 and row["stored_ms"] + row["ttl"] * 1000.0 <= now:
                 self._conn.execute("DELETE FROM entries WHERE key = ?", (key,))
                 self._conn.commit()
-                return None
+                return None, None
             self._conn.execute(
                 "UPDATE entries SET last_used_ms = ? WHERE key = ?", (now, key)
             )
             self._conn.commit()
-            return _decode(row["payload"], row["payload_format"])
+            age = max(0.0, (now - row["stored_ms"]) / 1000.0)
+            return _decode(row["payload"], row["payload_format"]), age
 
     async def set(self, key: str, value: Any, ttl: float) -> None:
         payload, fmt = _encode(value)
@@ -284,10 +316,22 @@ class SQLiteCache:
 
     # -- administration -----------------------------------------------------
 
-    def prune(self) -> dict[str, Any]:
-        """Evict expired/beyond-limit entries now. Returns stats after pruning."""
+    def prune(
+        self, *, older_than_seconds: float | None = None
+    ) -> dict[str, Any]:
+        """Evict entries now. Returns stats after pruning.
+
+        Expired and over-limit rows go first. ``older_than_seconds`` additionally drops
+        rows by age **regardless of TTL**, which is the only way to remove immortal
+        (``ttl=-1``) query artifacts — useful before committing a cache to git.
+        """
         now = _now_ms()
         with self._lock:
+            if older_than_seconds is not None:
+                cutoff = now - max(0.0, older_than_seconds) * 1000.0
+                self._conn.execute(
+                    "DELETE FROM entries WHERE stored_ms <= ?", (cutoff,)
+                )
             self._prune_locked(now)
             self._conn.commit()
         return self.stats()
@@ -320,7 +364,9 @@ class SQLiteCache:
             "oldest_ms": row["oldest"],
             "newest_ms": row["newest"],
             "expired_now": already_expired,
-            "expiring_entries": expired,
+            # Entries with a TTL (immortal rows excluded). Named for what it counts,
+            # rather than implying "about to expire".
+            "ttl_entries": expired,
         }
 
     def vacuum(self) -> None:
@@ -384,6 +430,7 @@ __all__ = [
     "Cache",
     "CacheEntry",
     "CacheLimits",
+    "CacheWithAge",
     "MemoryCache",
     "NullCache",
     "SQLiteCache",

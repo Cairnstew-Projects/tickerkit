@@ -85,6 +85,21 @@ class TestIntervalMath:
     def test_expected_intervals_needs_both_bounds(self) -> None:
         assert expected_intervals(_request(datetime(2024, 1, 1, tzinfo=UTC), None), DAY) is None
 
+    def test_expected_intervals_ignores_partial_boundary_intervals(self) -> None:
+        # 12:30..14:30 hourly contains 13:00 and 14:00, not three intervals.
+        request = _request(
+            datetime(2024, 1, 1, 12, 30, tzinfo=UTC),
+            datetime(2024, 1, 1, 14, 30, tzinfo=UTC),
+        )
+        assert expected_intervals(request, 3600) == 2
+
+    def test_expected_intervals_window_shorter_than_one_interval(self) -> None:
+        request = _request(
+            datetime(2024, 1, 1, 12, 10, tzinfo=UTC),
+            datetime(2024, 1, 1, 12, 20, tzinfo=UTC),
+        )
+        assert expected_intervals(request, 3600) == 0
+
 
 class TestGapDetection:
     def test_contiguous_series_has_no_gaps(self) -> None:
@@ -174,7 +189,9 @@ class TestHistoryConsensus:
         assert consensus.method == "single_source"
         assert consensus.inputs == ("ccxt:binance",)
         assert len(consensus.candles) == 3
-        assert discrepancies == ()
+        # One series cannot be cross-checked, so it is flagged exactly like one venue.
+        assert consensus.low_confidence is True
+        assert any(d.kind == "history_consensus_low_confidence" for d in discrepancies)
 
     def test_agreeing_sources_median_cleanly(self) -> None:
         a = _series("ccxt:binance", [_candle(m, p) for m, p in zip(_days(1, 2), (100.0, 101.0), strict=True)])
@@ -184,6 +201,7 @@ class TestHistoryConsensus:
         assert consensus.method == "median"
         assert consensus.candles[0].n == 2
         assert consensus.candles[0].sources == ("ccxt:binance", "ccxt:okx")
+        assert consensus.low_confidence is False
         assert discrepancies == ()
 
     def test_rogue_venue_is_excluded_not_averaged(self) -> None:

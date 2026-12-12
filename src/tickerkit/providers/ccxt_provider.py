@@ -32,6 +32,7 @@ Only public, unauthenticated endpoints are used.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any, cast
@@ -56,7 +57,9 @@ from ..models import (
     utcnow,
 )
 from ..normalise import (
+    bar_issues,
     book_levels,
+    dedupe_sorted_candles,
     depth_within,
     epoch_ms_to_utc,
     imbalance_from,
@@ -76,8 +79,10 @@ _CAP_FIELD: dict[str, str] = {
 #: Depth bands reported for every order book, as fractions of the mid.
 DEPTH_BANDS: tuple[float, ...] = (0.005, 0.01, 0.02)
 
-#: Quote currencies preferred when an exchange lists several pairs for the base asset.
-_QUOTE_PREFERENCE: tuple[str, ...] = ("USD", "USDT", "USDC", "EUR", "BTC")
+#: Quote currencies preferred when an exchange lists several *acceptable* pairs. Markets
+#: in EUR/GBP/BTC are filtered out before ranking (see ``_scan_exchange``): selecting one
+#: would mean reporting a foreign-currency number as the target quote.
+_QUOTE_PREFERENCE: tuple[str, ...] = ("USD", "USDT", "USDC", "DAI", "FDUSD")
 
 #: Quote preference for perpetuals.
 #:
@@ -207,6 +212,32 @@ class CcxtProvider(Provider):
             notes.append(f"{exchange_id}: no {kind_label} {base}/{quote} market")
             return
 
+        # A market quoted in EUR/GBP/BTC cannot be mixed into a USD consensus without an
+        # explicit FX conversion, which this adapter does not perform. Drop it and say
+        # so; relabelling the quote would report a foreign-currency number as USD.
+        rejected = sorted(
+            {
+                c.quote_currency
+                for c in candidates
+                if not self.ctx.config.is_quote_equivalent(c.quote_currency)
+            }
+        )
+        candidates = [
+            c for c in candidates if self.ctx.config.is_quote_equivalent(c.quote_currency)
+        ]
+        if rejected:
+            notes.append(
+                f"{exchange_id}: ignored {base} market(s) quoted in "
+                f"{', '.join(rejected)} (not {quote}-equivalent)"
+            )
+        if not candidates:
+            kind_label = "perp" if derivatives else "spot"
+            notes.append(
+                f"{exchange_id}: no {kind_label} {base} market in a "
+                f"{quote}-equivalent quote"
+            )
+            return
+
         bucket = derivative if derivatives else spot
         bucket.extend(_rank_markets(candidates, derivatives, quote))
         picked = _rank_markets(candidates, derivatives, quote)[0]
@@ -216,11 +247,35 @@ class CcxtProvider(Provider):
 
     def _market_for(self, asset: ResolvedAsset, exchange_id: str) -> MarketRef | None:
         refs = asset.markets_for(exchange_id)
-        return _prefer_quote(refs, self.ctx.config.quote_currency)
+        return _prefer_quote(
+            refs,
+            self.ctx.config.quote_currency,
+            self._quote_equivalents(),
+        )
+
+    def _quote_equivalents(self) -> frozenset[str]:
+        """Quotes this config permits in place of the target quote."""
+        if self.ctx.config.quote_currency.upper() != "USD":
+            return frozenset()
+        return frozenset(c.upper() for c in self.ctx.config.fiat_equivalent_stablecoins)
+
+    def _quote_note(self, market: MarketRef) -> tuple[str, ...]:
+        """Provenance note for a stablecoin-denominated market, if one applies."""
+        if market.quote_currency.upper() == self.ctx.config.quote_currency.upper():
+            return ()
+        return (
+            f"quoted in {market.quote_currency}; read as "
+            f"{self.ctx.config.quote_currency} via the configured "
+            "fiat-equivalent stablecoin assumption",
+        )
 
     def _deriv_for(self, asset: ResolvedAsset, exchange_id: str) -> MarketRef | None:
         """Prefer the perpetual; fall back to the first dated contract."""
-        refs = asset.derivatives_for(exchange_id)
+        refs = tuple(
+            ref
+            for ref in asset.derivatives_for(exchange_id)
+            if self.ctx.config.is_quote_equivalent(ref.quote_currency)
+        )
         if not refs:
             return None
         swaps = [r for r in refs if r.kind == "swap"]
@@ -245,8 +300,20 @@ class CcxtProvider(Provider):
         """
         best = self._market_for(asset, exchange_id)
         candidates = _rank_markets(
-            list(asset.markets_for(exchange_id)), False, self.ctx.config.quote_currency
+            [
+                ref
+                for ref in asset.markets_for(exchange_id)
+                if self.ctx.config.is_quote_equivalent(ref.quote_currency)
+            ],
+            False,
+            self.ctx.config.quote_currency,
         )
+        if best is None:
+            # ``_market_for`` applies the stricter ``_prefer_quote`` preference list,
+            # which may reject a quote the config itself accepts (a custom stablecoin).
+            # The filtered candidate list is the authority here, so do not drop history
+            # silently in that case.
+            best = candidates[0] if candidates else None
         if best is None or len(candidates) <= 1:
             return best, 0
         oldest_by: dict[str, int] = {}
@@ -300,7 +367,8 @@ class CcxtProvider(Provider):
             if result is None:
                 self.ctx.note_missing(
                     f"venues.{exchange_id}",
-                    f"no active {self.ctx.config.quote_currency} market for {asset.symbol}",
+                    f"no active {self.ctx.config.quote_currency}-equivalent market "
+                    f"for {asset.symbol}",
                 )
                 continue
             out.append(result)
@@ -319,17 +387,7 @@ class CcxtProvider(Provider):
         ask = finite(raw.get("ask"))
         spread, spread_bps = spread_from(bid, ask)
         timestamp = epoch_ms_to_utc(raw.get("timestamp"))
-        notes: tuple[str, ...] = ()
-        quoted_in_stablecoin = (
-            self.ctx.config.is_fiat_equivalent(market.quote_currency)
-            and market.quote_currency != self.ctx.config.quote_currency
-        )
-        if quoted_in_stablecoin:
-            notes = (
-                f"quoted in {market.quote_currency}; read as "
-                f"{self.ctx.config.quote_currency} via the configured "
-                "stablecoin assumption",
-            )
+        notes = self._quote_note(market)
 
         prov = provenance_for(
             source=f"ccxt:{exchange_id}:fetch_ticker",
@@ -343,7 +401,7 @@ class CcxtProvider(Provider):
         return VenueTicker(
             exchange=exchange_id,
             symbol=market.symbol,
-            quote_currency=self.ctx.config.quote_currency,
+            quote_currency=market.quote_currency,
             bid=bid,
             ask=ask,
             last=finite(raw.get("last")),
@@ -401,13 +459,14 @@ class CcxtProvider(Provider):
             capability=Capability.ORDERBOOK,
             exchange_timestamp=timestamp,
             url=_exchange_url(exchange),
+            notes=self._quote_note(market),
         )
         self.ctx.record(f"orderbook:{exchange_id}", prov)
 
         return OrderBook(
             exchange=exchange_id,
             symbol=market.symbol,
-            quote_currency=self.ctx.config.quote_currency,
+            quote_currency=market.quote_currency,
             bids=bids,
             asks=asks,
             best_bid=best_bid,
@@ -510,32 +569,54 @@ class CcxtProvider(Provider):
             market.symbol, timeframe, limit=self.ctx.config.ohlcv_limit
         ))
         candles: list[Candle] = []
+        malformed = 0
         for row in raw:
             if len(row) < 6:
+                malformed += 1
                 continue
             ts = epoch_ms_to_utc(row[0])
             o, h, low_, c, v = (finite(x) for x in row[1:6])
             if ts is None or o is None or h is None or low_ is None or c is None or v is None:
+                malformed += 1
+                continue
+            if bar_issues(open=o, high=h, low=low_, close=c, volume=v):
+                malformed += 1
                 continue
             candles.append(
                 Candle(timestamp=ts, open=o, high=h, low=low_, close=c, volume=v)
             )
-        if not candles:
+        candles_ordered, duplicates = dedupe_sorted_candles(candles)
+        if malformed or duplicates:
+            problems = []
+            if malformed:
+                problems.append(f"{malformed} invalid bar(s) dropped")
+            if duplicates:
+                problems.append(f"{duplicates} duplicate timestamp(s) collapsed")
+            self.ctx.note_discrepancy(
+                kind="candle_invalid",
+                detail=(
+                    f"{exchange_id} {timeframe} OHLCV response was not usable: "
+                    + "; ".join(problems)
+                ),
+                left_source=f"ccxt:{exchange_id}",
+            )
+        if not candles_ordered:
             return None
+        candles = list(candles_ordered)
 
         prov = provenance_for(
             source=f"ccxt:{exchange_id}:fetch_ohlcv",
             capability=Capability.OHLCV,
             exchange_timestamp=candles[-1].timestamp,
             url=_exchange_url(exchange),
-            notes=(f"timeframe={timeframe}",),
+            notes=(f"timeframe={timeframe}", *self._quote_note(market)),
         )
         self.ctx.record(f"ohlcv:{exchange_id}:{timeframe}", prov)
         return OHLCVSeries(
             exchange=exchange_id,
             symbol=market.symbol,
             timeframe=timeframe,
-            quote_currency=self.ctx.config.quote_currency,
+            quote_currency=market.quote_currency,
             candles=tuple(candles),
             provenance=prov,
         )
@@ -619,7 +700,17 @@ class CcxtProvider(Provider):
             )
         walk_calls = calls  # before depth-probe costs are folded in
         calls += probe_calls
-        candles = normalise_candles(_candles_from_rows(raw), request)
+        history_candles, dropped = _candles_from_rows(raw)
+        if dropped:
+            self.ctx.note_discrepancy(
+                kind="candle_invalid",
+                detail=(
+                    f"{exchange_id} {request.timeframe} history response carried "
+                    f"{dropped} invalid bar(s) that were dropped"
+                ),
+                left_source=f"ccxt:{exchange_id}",
+            )
+        candles = normalise_candles(history_candles, request)
         note: str | None = None
         if request.start is not None and raw:
             start = as_utc(request.start)
@@ -655,14 +746,18 @@ class CcxtProvider(Provider):
             capability=Capability.HISTORY,
             exchange_timestamp=candles[-1].timestamp if candles else None,
             url=_exchange_url(exchange),
-            notes=(f"timeframe={request.timeframe}", f"calls={calls}"),
+            notes=(
+                f"timeframe={request.timeframe}",
+                f"calls={calls}",
+                *self._quote_note(market),
+            ),
         )
         self.ctx.record(f"history:{exchange_id}:{request.timeframe}", prov)
         return HistorySeries(
             source=f"ccxt:{exchange_id}",
             symbol=market.symbol,
             timeframe=request.timeframe,
-            quote_currency=self.ctx.config.quote_currency,
+            quote_currency=market.quote_currency,
             kind="ohlcv",
             candles=candles,
             coverage=build_coverage(
@@ -713,7 +808,7 @@ class CcxtProvider(Provider):
             try:
                 raw = cast(dict[str, Any], await exchange.fetch_funding_rate(market.symbol))
                 funding = finite(raw.get("fundingRate"))
-                funding_interval = _hours_from_ms(finite(raw.get("fundingInterval")))
+                funding_interval = _funding_interval_hours(raw)
                 timestamp = epoch_ms_to_utc(raw.get("timestamp")) or timestamp
                 used.append("fetchFundingRate")
             except Exception as exc:
@@ -778,7 +873,7 @@ class CcxtProvider(Provider):
             capability=Capability.DERIVATIVES,
             exchange_timestamp=timestamp,
             url=_exchange_url(exchange),
-            notes=tuple(f"used={used}"),
+            notes=(f"used={used}", *self._quote_note(market)),
         )
         self.ctx.record(f"derivatives:{exchange_id}", prov)
 
@@ -803,7 +898,7 @@ class CcxtProvider(Provider):
         return DerivativesData(
             exchange=exchange_id,
             symbol=market.symbol,
-            quote_currency=self.ctx.config.quote_currency,
+            quote_currency=market.quote_currency,
             contract_type=market.kind,
             funding_rate=funding,
             funding_rate_pct=funding * 100 if funding is not None else None,
@@ -838,10 +933,45 @@ def _exchange_url(exchange: Any) -> str | None:
     return None
 
 
-def _hours_from_ms(value: float | None) -> float | None:
-    if value is None or value <= 0:
-        return None
-    return value / 3_600_000.0
+_INTERVAL_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([mhd])\s*$", re.IGNORECASE)
+
+
+def _parse_interval(value: object) -> float | None:
+    """Parse a funding interval into hours.
+
+    ccxt normalises ``fetchFundingRate`` to a string such as ``"8h"`` / ``"4h"``; raw
+    exchange payloads sometimes use minutes or milliseconds instead. Numeric values are
+    only trusted when their unit is unambiguous.
+    """
+    if isinstance(value, str):
+        match = _INTERVAL_RE.match(value)
+        if match is None:
+            return None
+        amount = float(match.group(1))
+        unit = match.group(2).lower()
+        if unit == "m":
+            return amount / 60.0
+        if unit == "d":
+            return amount * 24.0
+        return amount
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        number = float(value)
+        if number <= 0:
+            return None
+        if number > 1000:  # clearly milliseconds
+            return number / 3_600_000.0
+        if number <= 24:  # hours
+            return number
+        return number / 60.0  # minutes
+    return None
+
+
+def _funding_interval_hours(raw: dict[str, Any]) -> float | None:
+    """Prefer ccxt's unified ``interval`` string over raw exchange units."""
+    parsed = _parse_interval(raw.get("interval"))
+    if parsed is not None:
+        return parsed
+    return _parse_interval(raw.get("fundingInterval"))
 
 
 def _rank_markets(
@@ -870,19 +1000,33 @@ def _rank_markets(
     return sorted(candidates, key=rank)
 
 
-def _prefer_quote(refs: tuple[MarketRef, ...], quote: str) -> MarketRef | None:
-    """Choose the market whose quote currency best matches the target."""
+def _prefer_quote(
+    refs: tuple[MarketRef, ...],
+    quote: str,
+    equivalents: frozenset[str] = frozenset(),
+) -> MarketRef | None:
+    """Choose the best market whose quote may stand in for ``quote``.
+
+    Exact matches always win. A configured fiat-equivalent stablecoin is accepted next;
+    anything else returns ``None`` rather than silently relabelling a foreign-currency
+    price. Pass ``equivalents`` from ``Config`` (only meaningful when the target is USD).
+    """
     if not refs:
         return None
     upper_quote = quote.upper()
     for candidate in refs:
         if candidate.quote_currency.upper() == upper_quote:
             return candidate
+    allowed = {q.upper() for q in equivalents}
+    if not allowed:
+        return None
     for preferred in _QUOTE_PREFERENCE:
+        if preferred not in allowed:
+            continue
         for candidate in refs:
             if candidate.quote_currency.upper() == preferred:
                 return candidate
-    return refs[0]
+    return None
 
 
 # --------------------------------------------------------------------------- history
@@ -952,18 +1096,29 @@ async def _paginate_ohlcv(
     return rows, calls, truncated
 
 
-def _candles_from_rows(raw: list[list[float]]) -> list[HistoryCandle]:
-    """Convert ccxt ``[[ts, o, h, l, c, v], ...]`` rows into history candles."""
+def _candles_from_rows(raw: list[list[float]]) -> tuple[list[HistoryCandle], int]:
+    """Convert ccxt ``[[ts, o, h, l, c, v], ...]`` rows into valid history candles.
+
+    Returns ``(candles, dropped)``; a row that is short, non-numeric, or violates the
+    OHLC arithmetic (``high < low``, close outside the range, negative volume) is
+    dropped and counted so the caller can report it.
+    """
     out: list[HistoryCandle] = []
+    dropped = 0
     for row in raw:
         if len(row) < 6:
+            dropped += 1
             continue
         ts = epoch_ms_to_utc(row[0])
         o, h, low_, c, v = (finite(x) for x in row[1:6])
         if ts is None or o is None or h is None or low_ is None or c is None or v is None:
+            dropped += 1
+            continue
+        if bar_issues(open=o, high=h, low=low_, close=c, volume=v):
+            dropped += 1
             continue
         out.append(HistoryCandle(timestamp=ts, close=c, open=o, high=h, low=low_, volume=v))
-    return out
+    return out, dropped
 
 
 def _exchange_max_limit(exchange: Any) -> int:

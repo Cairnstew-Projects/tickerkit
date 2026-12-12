@@ -18,6 +18,7 @@ analogue of :mod:`tickerkit.reconcile`, one level down the time axis:
 
 from __future__ import annotations
 
+import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import replace
@@ -83,10 +84,18 @@ def expected_intervals(request: HistoryRequest, interval: int | None) -> int | N
         return None
     if request.start is None or request.end is None:
         return None
-    span = (as_utc(request.end) - as_utc(request.start)).total_seconds()
-    if span < 0:
+    # Count only interval timestamps that actually fall inside the request. A request
+    # from 12:30 to 14:30 for hourly candles contains 13:00 and 14:00, not three hours;
+    # the previous ``span // interval + 1`` counted the partial boundary as an interval.
+    start = as_utc(request.start).timestamp()
+    end = as_utc(request.end).timestamp()
+    if end < start:
         return None
-    return int(span // interval) + 1
+    first = math.ceil(start / interval) * interval
+    last = math.floor(end / interval) * interval
+    if last < first:
+        return 0
+    return int((last - first) // interval) + 1
 
 
 def build_coverage(
@@ -185,7 +194,22 @@ def build_history_consensus(
     raised while building it. A single source still produces a consensus, so downstream
     code has one shape to read regardless of how many venues replied.
     """
-    sources = [s for s in series if s.kind == "ohlcv" and s.candles]
+    sources: list[HistorySeries] = []
+    invalid_candles: dict[str, int] = {}
+    for source in series:
+        if source.kind != "ohlcv" or not source.candles:
+            continue
+        if not config.is_quote_equivalent(source.quote_currency):
+            continue
+        # A non-positive close is not a price. Keeping it in the median is how one bad
+        # source used to halve a two-venue series (100 + 0 -> 50) with no warning, so it
+        # is dropped per source and the drop is recorded.
+        valid = tuple(candle for candle in source.candles if candle.close > 0)
+        if len(valid) != len(source.candles):
+            invalid_candles[source.source] = len(source.candles) - len(valid)
+            source = replace(source, candles=valid)
+        if valid:
+            sources.append(source)
     if not sources:
         return None, ()
 
@@ -246,6 +270,17 @@ def build_history_consensus(
 
     discrepancies: list[Discrepancy] = [
         Discrepancy(
+            kind="history_invalid_candle",
+            detail=(
+                f"{name} returned {count} candle(s) with a non-positive close; "
+                "they were dropped before consensus"
+            ),
+            left_source=name,
+        )
+        for name, count in sorted(invalid_candles.items())
+    ]
+    discrepancies.extend(
+        Discrepancy(
             kind="history_source_outlier",
             detail=(
                 f"{name} deviates {deviations.get(name, 0.0):.2f}% from the history median "
@@ -256,7 +291,23 @@ def build_history_consensus(
             deviation_pct=deviations.get(name),
         )
         for name in excluded
-    ]
+    )
+
+    # A single surviving series cannot be cross-checked, so — exactly as the snapshot path
+    # does for one venue — say so rather than presenting the median as defended.
+    low_confidence = len(keep) < 2
+    if low_confidence and candles:
+        discrepancies.append(
+            Discrepancy(
+                kind="history_consensus_low_confidence",
+                detail=(
+                    f"history consensus rests on {len(keep)} OHLCV source(s) "
+                    f"({method}); it cannot be cross-checked"
+                ),
+                left_source="history_set",
+                right_source="history_median",
+            )
+        )
 
     consensus = HistoryConsensus(
         timeframe=request.timeframe,
@@ -272,6 +323,7 @@ def build_history_consensus(
             truncated=any(s.coverage.truncated for s in sources if s.coverage),
             note=f"median of {len(keep)} source(s)",
         ),
+        low_confidence=low_confidence,
     )
     return consensus, tuple(discrepancies)
 

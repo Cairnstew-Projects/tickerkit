@@ -10,7 +10,9 @@ Shows the two shapes built for machines rather than humans:
   snapshot per ticker and you have a tidy DataFrame; missing measurements are ``None``
   (``null`` in JSON), never ``0``.
 * :func:`tickerkit.to_records` — normalised row lists for the per-venue / per-trade
-  tables, with provenance columns attached, so any number stays attributable.
+  tables, with provenance columns attached wherever the model carries a
+  :class:`~tickerkit.models.Provenance` (venues, orderbooks, OHLCV series, derivatives),
+  so any number stays attributable. Trades carry no provenance of their own.
 """
 
 from __future__ import annotations

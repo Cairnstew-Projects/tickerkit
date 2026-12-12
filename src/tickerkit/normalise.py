@@ -175,6 +175,57 @@ def percent_of(value: float | None, reference: float | None) -> float | None:
     return (value / reference - 1.0) * 100.0
 
 
+def bar_issues(
+    *,
+    open: float | None,
+    high: float | None,
+    low: float | None,
+    close: float | None,
+    volume: float | None,
+) -> tuple[str, ...]:
+    """Structural problems with one OHLC(V) bar; empty when the bar is usable.
+
+    ``None`` means "this source does not publish that field" (close-only history), so a
+    missing field is never an issue. A *present* field must obey the arithmetic that
+    makes a bar a bar: positive prices, ``low <= open/close <= high``, ``high >= low``,
+    and non-negative volume.
+    """
+    issues: list[str] = []
+    for name, value in (("open", open), ("high", high), ("low", low), ("close", close)):
+        if value is not None and value <= 0:
+            issues.append(f"{name}<=0")
+    if volume is not None and volume < 0:
+        issues.append("volume<0")
+    if high is not None and low is not None and high < low:
+        issues.append("high<low")
+    if high is not None:
+        if open is not None and open > high:
+            issues.append("open>high")
+        if close is not None and close > high:
+            issues.append("close>high")
+    if low is not None:
+        if open is not None and open < low:
+            issues.append("open<low")
+        if close is not None and close < low:
+            issues.append("close<low")
+    return tuple(issues)
+
+
+def dedupe_sorted_candles[CandleT](
+    candles: Sequence[CandleT],
+) -> tuple[tuple[CandleT, ...], int]:
+    """Sort candles by timestamp and drop duplicates (last write wins).
+
+    Returns ``(ordered, dropped)`` so a caller can report that a source repeated or
+    reordered timestamps instead of silently accepting it.
+    """
+    by_ts: dict[datetime, CandleT] = {}
+    for candle in candles:
+        by_ts[candle.timestamp] = candle  # type: ignore[attr-defined]
+    ordered = tuple(by_ts[timestamp] for timestamp in sorted(by_ts))
+    return ordered, len(candles) - len(ordered)
+
+
 def strip_html(text: object, *, limit: int | None = None) -> str | None:
     """Best-effort plain text from CoinGecko's HTML description. Never raises.
 
@@ -216,7 +267,9 @@ def link_tuple(value: Any) -> tuple[str, ...]:
 
 __all__ = [
     "TIMEFRAME_SECONDS",
+    "bar_issues",
     "book_levels",
+    "dedupe_sorted_candles",
     "depth_within",
     "epoch_ms_to_utc",
     "epoch_s_to_utc",
