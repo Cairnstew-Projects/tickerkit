@@ -103,7 +103,7 @@ jobs:
           set -euo pipefail
           json="$RUNNER_TEMP/issue.json"
           gh issue view "$ISSUE_NUMBER" \
-            --json number,title,body,url,author,labels,createdAt > "$json"
+            --json number,title,body,url,author,labels,createdAt,comments > "$json"
           jq -r '
             "# Issue #\(.number): \(.title)\n\n" +
             "URL: \(.url)\n" +
@@ -113,6 +113,12 @@ jobs:
             "---\n\n" +
             "\(.body // "(no body)")"
           ' "$json" > "$RUNNER_TEMP/issue.md"
+          # The tracking comment carries the upstream state; include it so a
+          # restarted run can act on the outcome.
+          jq -r '
+            ([.comments[] | select(.body | startswith("<!-- opencode-upstream-links -->"))] | last | .body)
+            // "No upstream links recorded for this issue."
+          ' "$json" > "$RUNNER_TEMP/upstream.md"
           printf 'title=%s\n' "$(jq -r '.title | gsub("\n"; " ")' "$json")" >> "$GITHUB_OUTPUT"
           wc -c "$RUNNER_TEMP/issue.md"
 
@@ -127,7 +133,7 @@ jobs:
 
       - name: Check usage budget
         id: gate
-        uses: Cairnstew/opencode-ci@v0.6.0
+        uses: Cairnstew/opencode-ci@v0.6.1
         with:
           command: gate
           oidc: true
@@ -157,7 +163,7 @@ jobs:
       - name: Triage and fix
         id: run
         if: steps.gate.outputs.should_run == 'true'
-        uses: Cairnstew/opencode-ci@v0.6.0
+        uses: Cairnstew/opencode-ci@v0.6.1
         with:
           command: run
           prompt-template: issue-fix
@@ -168,7 +174,9 @@ jobs:
             upstream_mode=${{ vars.OPENCODE_UPSTREAM_MODE || 'propose' }}
             upstream_allow=${{ vars.OPENCODE_UPSTREAM_ALLOW || github.repository_owner }}
             upstream_status=${{ inputs.upstream }}
-          context: ${{ runner.temp }}/issue.md
+          context: |
+            ${{ runner.temp }}/issue.md
+            ${{ runner.temp }}/upstream.md
           artifacts-dir: ${{ runner.temp }}/opencode-ci-run
           timeout: 45m
           oidc: true
