@@ -119,7 +119,7 @@ jobs:
 
       - name: Check usage budget
         id: gate
-        uses: Cairnstew/opencode-ci@v0.5.1
+        uses: Cairnstew/opencode-ci@v0.6.0
         with:
           command: gate
           oidc: true
@@ -154,7 +154,7 @@ jobs:
       - name: Review and fix
         id: review
         if: steps.gate.outputs.should_run == 'true'
-        uses: Cairnstew/opencode-ci@v0.5.1
+        uses: Cairnstew/opencode-ci@v0.6.0
         with:
           command: run
           prompt-template: pr-review-fix
