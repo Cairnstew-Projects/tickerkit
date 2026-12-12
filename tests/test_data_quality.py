@@ -270,4 +270,5 @@ class TestHistoryNonPositiveCloses:
 
         consensus, discrepancies = build_history_consensus([zeros], Config(), request)
         assert consensus is None
-        assert discrepancies == ()
+        # The drop is still recorded even when no usable source remains.
+        assert [d.kind for d in discrepancies] == ["history_invalid_candle"]

@@ -522,6 +522,59 @@ async def test_empty_history_is_failed_not_ok() -> None:
 
 
 @pytest.mark.asyncio
+async def test_history_with_no_usable_candle_is_failed_not_ok() -> None:
+    """A series full of invalid candles is no usable history, not a clean result."""
+    from datetime import UTC, datetime
+
+    from tickerkit.history import build_coverage
+    from tickerkit.models import HistoryCandle, HistoryRequest, HistorySeries
+
+    class InvalidHistory(Provider):
+        name = "invalid-history"
+        supports = frozenset({Capability.RESOLVE, Capability.HISTORY})
+
+        async def resolve(self, query: str) -> Any:
+            from tickerkit.resolve import ResolvedAsset
+
+            return ResolvedAsset(query=query, symbol=query.upper(), coingecko_id="bitcoin")
+
+        async def fetch_history(
+            self, asset: Any, request: HistoryRequest
+        ) -> tuple[HistorySeries, ...]:
+            candles = (
+                HistoryCandle(
+                    timestamp=datetime(2024, 1, 1, tzinfo=UTC),
+                    close=0.0,
+                    open=0.0,
+                    high=0.0,
+                    low=0.0,
+                    volume=1.0,
+                ),
+            )
+            return (
+                HistorySeries(
+                    source="invalid-history",
+                    symbol="BTC",
+                    timeframe=request.timeframe,
+                    quote_currency="USD",
+                    candles=candles,
+                    coverage=build_coverage([c.timestamp for c in candles], request),
+                ),
+            )
+
+    kit = TickerKit(Config(cache_enabled=False), providers=(InvalidHistory,))
+    result = await kit.get_history("BTC", timeframe="1d")
+
+    assert result.consensus is None
+    assert result.data_quality.usable is False
+    assert result.data_quality.status == "failed"
+    assert any(m.field == "history" for m in result.data_quality.missing)
+    assert any(
+        d.kind == "history_invalid_candle" for d in result.data_quality.discrepancies
+    )
+
+
+@pytest.mark.asyncio
 async def test_incomplete_history_window_degrades_the_result() -> None:
     """A bounded window the source only partly covers is degraded, not clean."""
     from datetime import UTC, datetime, timedelta

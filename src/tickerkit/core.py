@@ -510,10 +510,15 @@ class TickerKit:
         discrepancies = discrepancies + tuple(all_discrepancies)
 
         # "No series" is not the only way to come back empty: a provider can return a
-        # series object with zero candles for a window it cannot serve. That used to slip
-        # past this check, so a candleless result reported ``status: "ok"``. Any candle
-        # from any source counts as usable history; nothing at all is a failure.
-        has_candles = any(item.candles for item in series)
+        # series object with zero candles, only non-positive closes, or candles quoted in
+        # a currency this config cannot mix in. Any of those used to slip past this check,
+        # so an unusable result reported ``status: "ok"``. A candle counts only when its
+        # close is a real price and its quote is equivalent to the requested one.
+        has_candles = any(
+            config.is_quote_equivalent(item.quote_currency)
+            and any(candle.close > 0 for candle in item.candles)
+            for item in series
+        )
         if not has_candles:
             all_missing.append(
                 _missing(

@@ -210,8 +210,22 @@ def build_history_consensus(
             source = replace(source, candles=valid)
         if valid:
             sources.append(source)
+
+    invalid_discrepancies = tuple(
+        Discrepancy(
+            kind="history_invalid_candle",
+            detail=(
+                f"{name} returned {count} candle(s) with a non-positive close; "
+                "they were dropped before consensus"
+            ),
+            left_source=name,
+        )
+        for name, count in sorted(invalid_candles.items())
+    )
     if not sources:
-        return None, ()
+        # No usable series remains, but the reason the candles were dropped is still a
+        # data-quality fact; returning an empty discrepancy list would hide it.
+        return None, invalid_discrepancies
 
     # Per-timestamp map of source name -> candle.
     by_ts: dict[datetime, dict[str, HistoryCandle]] = {}
@@ -268,17 +282,7 @@ def build_history_consensus(
     final = {c.timestamp: c.close for c in candles}
     deviations = _deviations_from(final, by_ts, names)
 
-    discrepancies: list[Discrepancy] = [
-        Discrepancy(
-            kind="history_invalid_candle",
-            detail=(
-                f"{name} returned {count} candle(s) with a non-positive close; "
-                "they were dropped before consensus"
-            ),
-            left_source=name,
-        )
-        for name, count in sorted(invalid_candles.items())
-    ]
+    discrepancies: list[Discrepancy] = list(invalid_discrepancies)
     discrepancies.extend(
         Discrepancy(
             kind="history_source_outlier",
