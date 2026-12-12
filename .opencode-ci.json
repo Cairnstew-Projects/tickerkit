@@ -11,5 +11,26 @@
       "maxMonthlyPercent": 3,
       "action": "warn"
     }
+  },
+  "upstream": {
+    "enabled": true,
+    "mode": "propose",
+    "owners": [
+      "Cairnstew"
+    ],
+    "repos": [],
+    "deny": [],
+    "maxPerRun": 3,
+    "maxPerDay": 5,
+    "maxLinksPerIssue": 5,
+    "maxRestarts": 3,
+    "sensitive": "propose",
+    "fixUpstream": false,
+    "poll": {
+      "workflow": "opencode-issue.yml",
+      "ref": "",
+      "mode": "fix",
+      "maxLinks": 50
+    }
   }
 }

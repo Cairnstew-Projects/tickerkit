@@ -36,6 +36,10 @@ on:
         type: choice
         options: [review, fix]
         default: review
+      upstream:
+        description: "Upstream outcome that triggered this run (e.g. resolved:Cairnstew/opencode-ci#16)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -123,13 +127,25 @@ jobs:
 
       - name: Check usage budget
         id: gate
-        uses: Cairnstew/opencode-ci@v0.5.1
+        uses: Cairnstew/opencode-ci@v0.6.0
         with:
           command: gate
           oidc: true
           oidc-client-id: sk_8bb5b7cb-f772-4b85-a24a-d114974e9084
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
           exit-on: never
+
+      - name: Mint upstream App token
+        id: app
+        # Filing is owner-only and needs a cross-repository token. Propose mode
+        # uses GITHUB_TOKEN for the source comment.
+        if: vars.OPENCODE_UPSTREAM_MODE == 'file'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.OPENCODE_CI_APP_ID }}
+          private-key: ${{ secrets.OPENCODE_CI_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ vars.OPENCODE_UPSTREAM_REPOS }}
 
       - name: Set up uv
         if: steps.gate.outputs.should_run == 'true'
@@ -141,13 +157,17 @@ jobs:
       - name: Triage and fix
         id: run
         if: steps.gate.outputs.should_run == 'true'
-        uses: Cairnstew/opencode-ci@v0.5.1
+        uses: Cairnstew/opencode-ci@v0.6.0
         with:
           command: run
           prompt-template: issue-fix
           vars: |
             mode=${{ steps.ctx.outputs.mode }}
             issue_number=${{ steps.ctx.outputs.issue }}
+            upstream_spec=${{ runner.temp }}/opencode-ci-run/upstream.json
+            upstream_mode=${{ vars.OPENCODE_UPSTREAM_MODE || 'propose' }}
+            upstream_allow=${{ vars.OPENCODE_UPSTREAM_ALLOW || github.repository_owner }}
+            upstream_status=${{ inputs.upstream }}
           context: ${{ runner.temp }}/issue.md
           artifacts-dir: ${{ runner.temp }}/opencode-ci-run
           timeout: 45m
@@ -177,6 +197,20 @@ jobs:
             esac
           fi
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+
+      - name: Publish upstream findings
+        id: upstream
+        if: steps.run.outputs.exit_code == '0'
+        uses: Cairnstew/opencode-ci/upstream@v0.6.0
+        continue-on-error: true
+        with:
+          mode: file
+          write-mode: ${{ vars.OPENCODE_UPSTREAM_MODE }}
+          spec: ${{ runner.temp }}/opencode-ci-run/upstream.json
+          issue: ${{ steps.ctx.outputs.issue }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ steps.app.outputs.token }}
+          max: ${{ vars.OPENCODE_UPSTREAM_MAX || '3' }}
 
       - name: Restore protected files and detect changes
         id: changes
@@ -309,6 +343,7 @@ jobs:
           PR_URL: ${{ steps.pr.outputs.pr_url }}
           BASE: ${{ github.event.repository.default_branch }}
           DELTA: ${{ steps.run.outputs.monthly_delta }}
+          UPSTREAM_PENDING: ${{ steps.upstream.outputs.pending }}
         run: |
           set -euo pipefail
           body="$RUNNER_TEMP/issue-comment.md"
@@ -329,6 +364,9 @@ jobs:
               echo "Fix pushed to \`opencode/issue-${ISSUE}\`: ${PR_URL} (open; merge it to close the issue)."
             else
               echo "No code changes were needed; leaving this open."
+            fi
+            if [ "${UPSTREAM_PENDING:-0}" != "0" ]; then
+              echo "Waiting on ${UPSTREAM_PENDING} upstream link(s); see the upstream tracking comment."
             fi
             echo
             echo "Monthly usage consumed: \`${DELTA}pp\`."
@@ -352,8 +390,14 @@ jobs:
           VERDICT: ${{ steps.verdict.outputs.verdict }}
           CHANGED: ${{ steps.changes.outputs.changed }}
           MERGED: ${{ steps.pr.outputs.merged }}
+          UPSTREAM_PENDING: ${{ steps.upstream.outputs.pending }}
         run: |
           set -euo pipefail
+          if [ "${UPSTREAM_PENDING:-0}" != "0" ]; then
+            echo "state=upstream-pending"
+            echo "Leaving #${ISSUE} open: ${UPSTREAM_PENDING} upstream link(s) are pending." >&2
+            exit 0
+          fi
           reason=""
           case "$VERDICT" in
             invalid)

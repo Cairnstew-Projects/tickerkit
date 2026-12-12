@@ -1,0 +1,54 @@
+# Watch upstream issues filed by `issue-fix` and restart the source issue when
+# one resolves. There is no webhook: this is a scheduled poll on open source
+# issues carrying the `upstream:pending` label.
+#
+# Requirements:
+# - The GitHub App is installed on the target repositories (Issues: RW).
+# - `OPENCODE_CI_APP_ID` (variable) and `OPENCODE_CI_APP_PRIVATE_KEY` (secret).
+# - `OPENCODE_UPSTREAM_REPOS` (variable, optional) limits the installation
+#   token; empty means every repository the App is installed on.
+# - Labels created by `opencode-ci upstream init` (or examples/upstream-setup.yml).
+name: opencode upstream watcher
+
+on:
+  schedule:
+    # GitHub may delay scheduled runs; 30 minutes keeps API traffic low.
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write      # labels/comments on the source issue
+  actions: write     # workflow_dispatch for the restart
+
+concurrency:
+  group: opencode-upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Mint upstream App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.OPENCODE_CI_APP_ID }}
+          private-key: ${{ secrets.OPENCODE_CI_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ vars.OPENCODE_UPSTREAM_REPOS }}
+
+      - name: Poll upstream issues
+        uses: Cairnstew/opencode-ci/upstream@v0.6.0
+        with:
+          mode: poll
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ steps.app.outputs.token }}
+          dispatch-workflow: opencode-issue.yml
+          dispatch-mode: fix
+          max: ${{ vars.OPENCODE_UPSTREAM_MAX_LINKS || '50' }}

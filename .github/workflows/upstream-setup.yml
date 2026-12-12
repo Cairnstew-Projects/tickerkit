@@ -1,0 +1,42 @@
+# One-click onboarding: create the upstream labels and verify the App,
+# allowlist, and dispatch workflow. Run it from the Actions tab.
+name: opencode upstream setup
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Mint upstream App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.OPENCODE_CI_APP_ID }}
+          private-key: ${{ secrets.OPENCODE_CI_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ vars.OPENCODE_UPSTREAM_REPOS }}
+
+      - name: Create labels
+        uses: Cairnstew/opencode-ci/upstream@v0.6.0
+        with:
+          mode: init
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check configuration
+        uses: Cairnstew/opencode-ci/upstream@v0.6.0
+        with:
+          mode: doctor
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ steps.app.outputs.token }}
