@@ -66,6 +66,105 @@ async def test_resolve_records_provenance() -> None:
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_cached_resolve_reports_age_and_original_fetch_time() -> None:
+    """A cache hit must not claim it was fetched just now."""
+    from datetime import timedelta
+
+    from tickerkit.models import utcnow
+
+    rows = load_fixture("coingecko_markets_btc.json")
+    age = 600.0
+
+    class AgedCache:
+        """A cache that can report a deliberately old stored value."""
+
+        async def get(self, key: str) -> object:
+            return rows if key.startswith("coingecko:resolve:") else None
+
+        async def get_meta(self, key: str) -> tuple[object, float | None]:
+            if key.startswith("coingecko:resolve:"):
+                return rows, age
+            return None, None
+
+        async def set(self, key: str, value: object, ttl: float) -> None:
+            return None
+
+        async def clear(self) -> None:
+            return None
+
+    route = respx.get(f"{DEMO_ROOT}/coins/markets").mock(
+        return_value=httpx.Response(200, json=rows)
+    )
+    config = Config(cache_enabled=True, cache_ttl=60.0, max_retries=0)
+    http = HttpClient(config=config)
+    ctx = ProviderContext(config=config, http=http, cache=AgedCache())
+    provider = CoinGeckoProvider(ctx)
+
+    asset = await provider.resolve("BTC")
+    prov = ctx.provenance["resolve"]
+
+    assert asset is not None and asset.coingecko_id == "bitcoin"
+    assert route.call_count == 0, "the cached rows must serve the request"
+    assert prov.cached is True
+    assert prov.cache_age_seconds == pytest.approx(age)
+    # fetched_at is the original retrieval time (now - age), not the hit time.
+    assert prov.fetched_at == pytest.approx(
+        utcnow() - timedelta(seconds=age), abs=timedelta(seconds=2)
+    )
+    await http.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_cached_resolve_does_not_reset_the_market_rows_age() -> None:
+    """Market provenance must keep the original age when resolve was a cache hit."""
+    rows = load_fixture("coingecko_markets_btc.json")
+    age = 600.0
+
+    class AgedRowsCache:
+        """A cache holding both resolve rows and the preloaded market rows."""
+
+        def __init__(self) -> None:
+            self.rows_age = age
+
+        async def get(self, key: str) -> object:
+            return (await self.get_meta(key))[0]
+
+        async def get_meta(self, key: str) -> tuple[object, float | None]:
+            if key.startswith("coingecko:resolve:") or key.startswith("coingecko:rows:"):
+                return rows, self.rows_age
+            return None, None
+
+        async def set(self, key: str, value: object, ttl: float) -> None:
+            # A re-store is what resets the age; the cached resolve must not do it.
+            if key.startswith("coingecko:rows:"):
+                self.rows_age = 0.0
+
+        async def clear(self) -> None:
+            return None
+
+    route = respx.get(f"{DEMO_ROOT}/coins/markets").mock(
+        return_value=httpx.Response(200, json=rows)
+    )
+    config = Config(cache_enabled=True, cache_ttl=60.0, max_retries=0)
+    http = HttpClient(config=config)
+    ctx = ProviderContext(config=config, http=http, cache=AgedRowsCache())
+    provider = CoinGeckoProvider(ctx)
+
+    asset = await provider.resolve("BTC")
+    assert asset is not None
+    market = await provider.fetch_market(asset)
+
+    assert market is not None
+    assert route.call_count == 0, "both cache hits must serve the request"
+    prov = ctx.provenance["market:aggregated"]
+    assert prov.cached is True
+    assert prov.cache_age_seconds == pytest.approx(age)
+    await http.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_resolve_returns_none_for_unknown_symbol_and_explains_why() -> None:
     respx.get(f"{DEMO_ROOT}/coins/markets").mock(return_value=httpx.Response(200, json=[]))
     _config, http, ctx = _context()

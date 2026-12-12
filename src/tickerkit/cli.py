@@ -117,6 +117,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print tolerated provider errors and missing-field explanations",
     )
+    parser.add_argument(
+        "--fail-on-degraded",
+        action="store_true",
+        help="exit non-zero if any result is not clean (status != 'ok'), not just priceless",
+    )
     parser.add_argument("--version", action="version", version=f"tickerkit {__version__}")
     return parser
 
@@ -254,7 +259,15 @@ async def _run_history(args: argparse.Namespace) -> int:
         _print_quality(result)
 
     # A history request that returned nothing at all is a failure worth a non-zero exit.
-    return 0 if result.series else 1
+    # ``usable`` also catches a candleless or wholly invalid series, which the new trust
+    # verdict marks ``failed`` even though the series list is non-empty.
+    if not result.series or not result.data_quality.usable:
+        return 1
+    # ``--fail-on-degraded`` applies to history too: its trust verdict is the same shape
+    # as a snapshot's, so a pipeline must not get an exit 0 for a degraded replay.
+    if args.fail_on_degraded and result.data_quality.status != "ok":
+        return 1
+    return 0
 
 
 async def _run(args: argparse.Namespace) -> int:
@@ -291,7 +304,11 @@ async def _run(args: argparse.Namespace) -> int:
         for snap in snapshots:
             _banner(snap, len(snapshots))
             print(snap.summary())
-            price_prov = snap.market.provenance.get("aggregated")
+            price_prov = (
+                snap.market.provenance.get("market:price")
+                or snap.market.provenance.get("market:aggregated_price")
+                or snap.market.provenance.get("aggregated")
+            )
             if price_prov is not None:
                 print(f"  source    {price_prov.source} @ {price_prov.fetched_at.isoformat()}")
 
@@ -301,8 +318,13 @@ async def _run(args: argparse.Namespace) -> int:
 
     # A snapshot with no price at all is a failure worth a non-zero exit. With several
     # tickers the batch fails if *any* of them has no price, so a shell loop over a
-    # watchlist still notices the one asset that could not be priced.
-    return 0 if all(s.market.price is not None for s in snapshots) else 1
+    # watchlist still notices the one asset that could not be priced. ``--fail-on-degraded``
+    # widens that to the full trust verdict for pipelines that require clean data.
+    if any(s.market.price is None for s in snapshots):
+        return 1
+    if args.fail_on_degraded and any(s.data_quality.status != "ok" for s in snapshots):
+        return 1
+    return 0
 
 
 def _build_cache_parser() -> argparse.ArgumentParser:
@@ -322,6 +344,16 @@ def _build_cache_parser() -> argparse.ArgumentParser:
         default=None,
         help="cache file (default: TICKERKIT_CACHE_PATH env or tickerkit_cache.sqlite3)",
     )
+    parser.add_argument(
+        "--older-than",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help=(
+            "with 'prune', also drop entries older than this many seconds, including "
+            "immortal (ttl=-1) saved queries"
+        ),
+    )
     return parser
 
 
@@ -339,7 +371,7 @@ def _run_cache(argv: list[str]) -> int:
             print(f"vacuumed {path}")
         else:
             if args.action == "prune":
-                cache.prune()
+                cache.prune(older_than_seconds=args.older_than)
             s = cache.stats()
             print(
                 f"{s['entries']} entries, {s['bytes'] / 1024:.1f} KiB "

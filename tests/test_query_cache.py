@@ -13,6 +13,7 @@ import pytest
 
 from tickerkit import (
     Cache,
+    CacheWithAge,
     Candle,
     Capability,
     ConsensusCandle,
@@ -37,6 +38,7 @@ from tickerkit import (
     TickerSnapshot,
     VenueTicker,
 )
+from tickerkit.models import utcnow
 
 DT = datetime(2024, 1, 15, 12, 30, 0, tzinfo=UTC)
 
@@ -47,6 +49,7 @@ def _provenance(source: str = "coingecko") -> Provenance:
         capability=Capability.META,
         fetched_at=DT,
         cached=False,
+        cache_age_seconds=12.5,
         notes=("x",),
     )
 
@@ -249,6 +252,20 @@ async def test_query_cache_save_load_snapshot(tmp_path) -> None:
         qc.close()
 
 
+async def test_query_cache_reports_hit_age(tmp_path) -> None:
+    """The persistent cache must report age, not look like a fresh fetch."""
+    qc = QueryCache(tmp_path / "queries.sqlite3")
+    try:
+        assert isinstance(qc, CacheWithAge)
+        await qc.set("provider-key", {"v": 1}, ttl=-1)
+        value, age = await qc.get_meta("provider-key")
+        assert value == {"v": 1}
+        assert age is not None and age >= 0.0
+        assert await qc.get_meta("missing") == (None, None)
+    finally:
+        qc.close()
+
+
 async def test_query_cache_save_load_history(tmp_path) -> None:
     qc = QueryCache(tmp_path / "queries.sqlite3")
     try:
@@ -304,3 +321,48 @@ async def test_query_cache_persists_across_reopen(tmp_path) -> None:
         assert isinstance(qc2.stats()["entries"], int)
     finally:
         qc2.close()
+
+async def test_load_snapshot_enforces_max_age(tmp_path) -> None:
+    from dataclasses import replace
+
+    from tickerkit import StaleQueryError
+
+    qc = QueryCache(tmp_path / "queries.sqlite3")
+    try:
+        stale = replace(_snapshot(), generated_at=DT)  # 2024: old by definition
+        await qc.save_snapshot("BTC", stale)
+
+        with pytest.raises(StaleQueryError):
+            await qc.load_snapshot("BTC", max_age_seconds=60)
+
+        # Fresh result passes the same bound.
+        fresh = replace(_snapshot(), generated_at=utcnow())
+        await qc.save_snapshot("BTC", fresh)
+        loaded = await qc.load_snapshot("BTC", max_age_seconds=60)
+        assert loaded is not None and loaded.generated_at == fresh.generated_at
+
+        age = await qc.snapshot_age_seconds("BTC")
+        assert age is not None and age < 5
+        assert await qc.snapshot_age_seconds("NOPE") is None
+    finally:
+        qc.close()
+
+
+async def test_load_history_enforces_max_age(tmp_path) -> None:
+    from dataclasses import replace
+
+    from tickerkit import StaleQueryError
+
+    qc = QueryCache(tmp_path / "queries.sqlite3")
+    try:
+        stale = replace(_history_result(), generated_at=DT)
+        await qc.save_history("BTC", "1d", start="2024-01-15", history=stale)
+
+        with pytest.raises(StaleQueryError):
+            await qc.load_history(
+                "BTC", "1d", start="2024-01-15", max_age_seconds=60
+            )
+        # Without a bound the historical behaviour is unchanged.
+        assert await qc.load_history("BTC", "1d", start="2024-01-15") is not None
+    finally:
+        qc.close()

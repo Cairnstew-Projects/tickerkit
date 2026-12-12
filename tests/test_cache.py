@@ -10,7 +10,7 @@ import pickle
 
 import pytest
 
-from tickerkit import Cache, CacheLimits, MemoryCache, NullCache, SQLiteCache
+from tickerkit import Cache, CacheLimits, CacheWithAge, MemoryCache, NullCache, SQLiteCache
 
 
 def _cache(tmp_path, **limits) -> SQLiteCache:
@@ -24,6 +24,9 @@ async def test_protocol_conformance() -> None:
     assert isinstance(SQLiteCache, Cache)
     assert isinstance(MemoryCache(), Cache)
     assert isinstance(NullCache(), Cache)
+    # All built-in caches can report a hit's age for provenance.
+    assert isinstance(MemoryCache(), CacheWithAge)
+    assert isinstance(NullCache(), CacheWithAge)
 
 
 async def test_json_roundtrip(tmp_path) -> None:
@@ -264,5 +267,83 @@ async def test_oversized_single_entry_is_stored_and_does_not_loop(tmp_path) -> N
         big = {"blob": "x" * 5000}
         await cache.set("huge", big, ttl=-1)
         assert await cache.get("huge") == big
+    finally:
+        cache.close()
+
+async def test_get_meta_reports_age(tmp_path) -> None:
+    cache = _cache(tmp_path)
+    try:
+        await cache.set("k", {"v": 1}, ttl=60)
+        value, age = await cache.get_meta("k")
+        assert value == {"v": 1}
+        assert age is not None and 0.0 <= age < 5.0
+        assert await cache.get_meta("missing") == (None, None)
+    finally:
+        cache.close()
+
+
+async def test_memory_cache_reports_age() -> None:
+    cache = MemoryCache()
+    await cache.set("k", "v", ttl=60)
+    value, age = await cache.get_meta("k")
+    assert value == "v"
+    assert age is not None and age >= 0.0
+    assert await cache.get_meta("missing") == (None, None)
+
+
+async def test_stats_counts_ttl_entries(tmp_path) -> None:
+    cache = _cache(tmp_path)
+    try:
+        await cache.set("live", 1, ttl=60)
+        await cache.set("immortal", 2, ttl=-1)
+        stats = cache.stats()
+        assert stats["ttl_entries"] == 1
+        assert "expiring_entries" not in stats
+    finally:
+        cache.close()
+
+
+async def test_nan_falls_back_to_pickle_not_invalid_json(tmp_path) -> None:
+    import math
+    import sqlite3
+
+    cache = _cache(tmp_path)
+    try:
+        await cache.set("nan", float("nan"), ttl=60)
+        value = await cache.get("nan")
+        assert isinstance(value, float) and math.isnan(value)
+        with sqlite3.connect(tmp_path / "cache.sqlite3") as db:
+            fmt = db.execute(
+                "SELECT payload_format FROM entries WHERE key = 'nan'"
+            ).fetchone()[0]
+        assert fmt == "pickle", "NaN must never be written as non-RFC JSON"
+    finally:
+        cache.close()
+
+
+async def test_prune_older_than_removes_immortal_entries(tmp_path) -> None:
+    """Plain prune cannot age out ttl=-1 saved queries; older_than_seconds can."""
+    cache = _cache(tmp_path)
+    try:
+        await cache.set("immortal", {"v": 1}, ttl=-1)
+        await cache.set("expired", {"v": 2}, ttl=0)
+        # Nothing is old enough yet, so the immortal row survives a plain prune.
+        cache.prune()
+        assert await cache.get("immortal") == {"v": 1}
+
+        stats = cache.prune(older_than_seconds=0)
+        assert stats["entries"] == 0
+        assert await cache.get("immortal") is None
+    finally:
+        cache.close()
+
+
+async def test_prune_older_than_keeps_recent_entries(tmp_path) -> None:
+    cache = _cache(tmp_path)
+    try:
+        await cache.set("fresh", {"v": 1}, ttl=-1)
+        stats = cache.prune(older_than_seconds=3600)
+        assert stats["entries"] == 1
+        assert await cache.get("fresh") == {"v": 1}
     finally:
         cache.close()

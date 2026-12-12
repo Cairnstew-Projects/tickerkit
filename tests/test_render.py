@@ -377,6 +377,62 @@ class TestPipelineShapes:
     def test_rows_to_csv_of_nothing_is_empty(self) -> None:
         assert rows_to_csv([]) == ""
 
+    def test_flat_metrics_carries_the_trust_verdict(self) -> None:
+        """A pipeline must not have to re-derive status from raw counters."""
+        row = flat_metrics(sample_snapshot())
+        assert row["status"] == "degraded"
+        assert row["usable"] is True
+        assert row["degraded"] is True
+
+    def test_flat_metrics_price_source_is_the_number_actually_returned(self) -> None:
+        now = utcnow()
+        consensus = Provenance(
+            source="consensus(median(n=2))",
+            capability=Capability.VENUE_TICKER,
+            fetched_at=now,
+        )
+        aggregator = Provenance(
+            source="coingecko:/coins/markets",
+            capability=Capability.AGG_MARKET,
+            fetched_at=now,
+        )
+        snap = TickerSnapshot(
+            identity=Identity(symbol="BTC"),
+            market=Market(
+                quote_currency="USD",
+                consensus_price=100.0,
+                consensus_method="median(n=2)",
+                aggregated_price=101.0,
+                provenance={
+                    "market:price": consensus,
+                    "market:aggregated_price": aggregator,
+                },
+            ),
+            data_quality=DataQuality(),
+        )
+
+        row = flat_metrics(snap)
+
+        assert row["price_source"] == "consensus(median(n=2))"
+        assert row["aggregated_price_source"] == "coingecko:/coins/markets"
+
+    def test_history_flat_metrics_carries_the_trust_verdict(self) -> None:
+        from tickerkit.models import HistoryRequest, HistoryResult
+
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=HistoryRequest(timeframe="1d"),
+            data_quality=DataQuality(
+                missing=(MissingField(field="history.coverage", reason="partial"),)
+            ),
+        )
+        from tickerkit.render import history_flat_metrics
+
+        row = history_flat_metrics(result)
+        assert row["status"] == "degraded"
+        assert row["usable"] is True
+        assert row["degraded"] is True
+
 
 class TestEmptySnapshot:
     """Every renderer must survive a completely empty snapshot."""

@@ -9,16 +9,17 @@ change.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, ClassVar
 
-from ..cache import Cache
+from ..cache import Cache, CacheWithAge
 from ..capabilities import Capability
 from ..config import Config
-from ..errors import RateLimitExceeded
+from ..errors import RateLimitExceeded, UnsupportedCapability
 from ..models import (
     Ambiguity,
     DerivativesData,
+    Discrepancy,
     HistoryRequest,
     HistorySeries,
     Identity,
@@ -40,6 +41,39 @@ if True:  # pragma: no cover - import alias keeps the cycle explicit and typed
     from ..http import HttpClient
 
 
+#: Exception class names that mean "this venue/metric is not offered", not "the provider
+#: is broken". Matched by name so this module never has to import ccxt.
+_UNSUPPORTED_EXCEPTIONS: frozenset[str] = frozenset(
+    {"BadSymbol", "NotSupported", "PermissionDenied", "AuthenticationError", "OnMaintenance"}
+)
+#: Substrings that mark an answer of "nothing here" rather than a transport failure.
+_NO_DATA_MARKERS: tuple[str, ...] = (
+    "no data",
+    "not found",
+    "does not have market",
+    "unknown symbol",
+    "no result",
+)
+
+
+def classify_error(exc: BaseException) -> str:
+    """Coarse kind for a tolerated failure: ``error``/``unsupported``/``no_data``/``throttled``.
+
+    The point is that a pipeline can react without string-matching provider messages, and
+    that a snapshot can say *why* a source was absent. Anything unrecognised stays
+    ``error`` — the conservative default.
+    """
+    if isinstance(exc, RateLimitExceeded):
+        return "throttled"
+    name = type(exc).__name__
+    if isinstance(exc, UnsupportedCapability) or name in _UNSUPPORTED_EXCEPTIONS:
+        return "unsupported"
+    message = str(exc).lower()
+    if any(marker in message for marker in _NO_DATA_MARKERS):
+        return "no_data"
+    return "error"
+
+
 @dataclass(slots=True)
 class ProviderContext:
     """Everything a provider needs, injected by the orchestrator."""
@@ -58,6 +92,9 @@ class ProviderContext:
     rate_limited: list[RateLimitInfo] = field(default_factory=list)
     missing: list[MissingField] = field(default_factory=list)
     ambiguities: list[Ambiguity] = field(default_factory=list)
+    #: Structural problems noticed while parsing a response (bad bars, crossed quotes).
+    #: Merged into ``DataQuality.discrepancies`` by the orchestrator.
+    discrepancies: list[Discrepancy] = field(default_factory=list)
 
     def record(self, key: str, provenance: Provenance) -> None:
         """Record provenance for a field group."""
@@ -66,6 +103,34 @@ class ProviderContext:
     def note_missing(self, field_name: str, reason: str) -> None:
         """Explain a ``None`` so it is never mistaken for a real zero."""
         self.missing.append(MissingField(field=field_name, reason=reason))
+
+    def note_discrepancy(
+        self,
+        *,
+        kind: str,
+        detail: str,
+        left_source: str,
+        left_value: float | None = None,
+        right_source: str | None = None,
+        right_value: float | None = None,
+        deviation_pct: float | None = None,
+    ) -> None:
+        """Record a data-quality problem found while parsing a provider response.
+
+        Used for malformed-but-tolerable input (e.g. invalid OHLC bars), so the snapshot
+        can degrade its trust verdict instead of passing the value through silently.
+        """
+        self.discrepancies.append(
+            Discrepancy(
+                kind=kind,
+                detail=detail,
+                left_source=left_source,
+                left_value=left_value,
+                right_source=right_source,
+                right_value=right_value,
+                deviation_pct=deviation_pct,
+            )
+        )
 
     def note_error(
         self, provider: str, capability: Capability, exc: BaseException
@@ -77,6 +142,7 @@ class ProviderContext:
             capability=capability,
             exception_type=type(exc).__name__,
             message=message,
+            kind=classify_error(exc),
         )
         self.errors.append(err)
         if isinstance(exc, RateLimitExceeded):
@@ -99,10 +165,18 @@ class ProviderContext:
         if self.limiter is not None:
             await self.limiter.acquire()
 
-    async def cached(self, key: str, ttl: float) -> tuple[Any | None, bool]:
-        """Return ``(value, was_cached)`` from the TTL cache."""
+    async def cached(self, key: str, ttl: float) -> tuple[Any | None, bool, float | None]:
+        """Return ``(value, was_cached, age_seconds)`` from the TTL cache.
+
+        ``age_seconds`` is the time since the value was stored, when the cache can
+        report it (:class:`~tickerkit.cache.CacheWithAge`); otherwise ``None``. Providers
+        use it so a cached response does not pretend to have been fetched just now.
+        """
+        if isinstance(self.cache, CacheWithAge):
+            value, age = await self.cache.get_meta(key)
+            return value, value is not None, age if value is not None else None
         value = await self.cache.get(key)
-        return value, value is not None
+        return value, value is not None, None
 
     async def remember(self, key: str, value: Any, ttl: float | None = None) -> None:
         """Store a value in the TTL cache."""
@@ -177,6 +251,17 @@ class Provider:
         return None
 
 
+def cache_fetched_at(age_seconds: float | None) -> datetime | None:
+    """Original fetch time implied by a cache age, or ``None`` when unknown.
+
+    A cache hit must not claim ``fetched_at`` is now: that field means "when tickerkit
+    retrieved the data", and the whole point of recording the age is to preserve it.
+    """
+    if age_seconds is None:
+        return None
+    return utcnow() - timedelta(seconds=age_seconds)
+
+
 def provenance_for(
     *,
     source: str,
@@ -185,6 +270,7 @@ def provenance_for(
     exchange_timestamp: datetime | None = None,
     url: str | None = None,
     cached: bool = False,
+    cache_age_seconds: float | None = None,
     notes: tuple[str, ...] = (),
 ) -> Provenance:
     """Build a :class:`Provenance` with sane defaults."""
@@ -195,8 +281,9 @@ def provenance_for(
         exchange_timestamp=exchange_timestamp,
         url=url,
         cached=cached,
+        cache_age_seconds=cache_age_seconds,
         notes=notes,
     )
 
 
-__all__ = ["Provider", "ProviderContext", "provenance_for"]
+__all__ = ["Provider", "ProviderContext", "cache_fetched_at", "provenance_for"]

@@ -299,8 +299,9 @@ class TestCcxtPager:
             [START_MS + DAY_MS, 1.0],  # too short
             [START_MS + 2 * DAY_MS, float("nan"), 2.0, 0.5, 1.5, 10.0],  # non-finite
         ]
-        candles = _candles_from_rows(rows)
+        candles, dropped = _candles_from_rows(rows)
         assert len(candles) == 1
+        assert dropped == 2
         assert candles[0].close == 1.5 and candles[0].is_ohlcv
 
     def test_max_limit_reads_the_exchange_advertisement(self) -> None:

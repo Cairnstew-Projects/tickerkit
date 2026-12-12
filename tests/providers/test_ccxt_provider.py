@@ -15,7 +15,13 @@ from tickerkit.cache import MemoryCache
 from tickerkit.config import Config
 from tickerkit.http import HttpClient
 from tickerkit.providers.base import ProviderContext
-from tickerkit.providers.ccxt_provider import CcxtProvider, _prefer_quote, _rank_markets
+from tickerkit.providers.ccxt_provider import (
+    CcxtProvider,
+    _funding_interval_hours,
+    _parse_interval,
+    _prefer_quote,
+    _rank_markets,
+)
 from tickerkit.resolve import MarketRef, ResolvedAsset
 
 NOW_MS = 1_760_000_000_000
@@ -71,8 +77,8 @@ class StubExchange:
 
     async def fetch_funding_rate(self, symbol: str) -> dict[str, Any]:
         self.calls.append(("fetchFundingRate", symbol))
-        return {"symbol": symbol, "fundingRate": 0.0001, "fundingInterval": 8 * 3600_000,
-                "timestamp": NOW_MS}
+        return {"symbol": symbol, "fundingRate": 0.0001, "interval": "8h",
+                "fundingInterval": 8 * 3600_000, "timestamp": NOW_MS}
 
     async def fetch_open_interest(self, symbol: str) -> dict[str, Any]:
         self.calls.append(("fetchOpenInterest", symbol))
@@ -350,10 +356,26 @@ class TestMarketRanking:
         ]
         assert _rank_markets(refs, False, "USD")[0].symbol == "BTC/USD"
 
-    def test_prefer_quote_falls_back_sensibly(self) -> None:
+    def test_prefer_quote_rejects_a_non_equivalent_quote(self) -> None:
+        """EUR is not USD; returning it would mislabel a foreign-currency price."""
         assert _prefer_quote((), "USD") is None
         refs = (MarketRef("x", "BTC/EUR", "EUR", "spot"),)
-        assert _prefer_quote(refs, "USD").symbol == "BTC/EUR"
+        assert _prefer_quote(refs, "USD") is None
+
+    def test_prefer_quote_accepts_a_configured_stablecoin(self) -> None:
+        refs = (
+            MarketRef("x", "BTC/EUR", "EUR", "spot"),
+            MarketRef("x", "BTC/USDT", "USDT", "spot"),
+        )
+        assert _prefer_quote(refs, "USD", frozenset({"USDT"})).symbol == "BTC/USDT"
+
+    def test_prefer_quote_accepts_a_custom_configured_stablecoin(self) -> None:
+        """A configured equivalent need not be in the built-in preference list."""
+        refs = (
+            MarketRef("x", "BTC/EUR", "EUR", "spot"),
+            MarketRef("x", "BTC/TUSD", "TUSD", "spot"),
+        )
+        assert _prefer_quote(refs, "USD", frozenset({"TUSD"})).symbol == "BTC/TUSD"
 
 
 @pytest.mark.asyncio
@@ -366,3 +388,71 @@ async def test_scan_prefers_spot_matching_the_quote_currency() -> None:
     # Inactive markets are never offered.
     assert "BTC/GBP" not in {m.symbol for m in resolved.spot_markets}
     await http.aclose()
+
+@pytest.mark.asyncio
+async def test_scan_ignores_a_market_in_a_non_equivalent_quote() -> None:
+    """EUR is not USD-equivalent; selecting it would mislabel the price."""
+    markets = {
+        "BTC/EUR": {"base": "BTC", "quote": "EUR", "type": "spot", "active": True},
+        "BTC/GBP": {"base": "BTC", "quote": "GBP", "type": "spot", "active": True},
+    }
+    provider, _ctx, http = make_provider(StubExchange(FULL_HAS, markets))
+
+    assert await provider.resolve("BTC") is None
+    await http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stablecoin_quote_is_preserved_and_explained() -> None:
+    """The record must say USDT, not pretend the market was quoted in USD."""
+    markets = {
+        "BTC/USDT": {"base": "BTC", "quote": "USDT", "type": "spot", "active": True},
+    }
+    provider, _ctx, http = make_provider(StubExchange(FULL_HAS, markets))
+    usdt_asset = ResolvedAsset(
+        query="BTC",
+        symbol="BTC",
+        spot_markets=(MarketRef("stub", "BTC/USDT", "USDT", "spot"),),
+    )
+
+    venue = (await provider.fetch_venue_tickers(usdt_asset))[0]
+    assert venue.quote_currency == "USDT"
+    assert venue.provenance is not None
+    assert any("quoted in USDT" in note for note in venue.provenance.notes)
+
+    book = (await provider.fetch_orderbooks(usdt_asset))[0]
+    assert book.quote_currency == "USDT"
+    series = (await provider.fetch_ohlcv(usdt_asset))[0]
+    assert series.quote_currency == "USDT"
+    await http.aclose()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("8h", 8.0),
+        ("4h", 4.0),
+        ("1d", 24.0),
+        ("30m", 0.5),
+        (8, 8.0),            # hours
+        (60, 1.0),           # minutes
+        (480, 8.0),          # minutes
+        (1440, 24.0),        # minutes (one day)
+        (8 * 3600_000, 8.0),  # milliseconds
+        (None, None),
+        ("bogus", None),
+        (0, None),
+    ],
+)
+def test_parse_interval_understands_ccxt_units(value: object, expected: float | None) -> None:
+    assert _parse_interval(value) == expected
+
+
+def test_funding_interval_prefers_the_unified_interval_string() -> None:
+    # ccxt's unified field is `interval`; the raw `fundingInterval` here is a decoy
+    # with a different unit and must not win.
+    assert _funding_interval_hours({"interval": "4h", "fundingInterval": 480}) == 4.0
+
+
+def test_funding_interval_falls_back_to_a_numeric_millisecond_value() -> None:
+    assert _funding_interval_hours({"fundingInterval": 8 * 3600_000}) == 8.0

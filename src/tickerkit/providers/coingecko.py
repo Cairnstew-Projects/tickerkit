@@ -50,7 +50,7 @@ from ..models import (
 )
 from ..normalise import epoch_ms_to_utc, first_link, link_tuple, parse_iso, strip_html
 from ..resolve import ResolvedAsset, normalise_query, pick_best_candidate
-from .base import Provider, provenance_for
+from .base import Provider, cache_fetched_at, provenance_for
 
 DEMO_ROOT = "https://api.coingecko.com/api/v3"
 PRO_ROOT = "https://pro-api.coingecko.com/api/v3"
@@ -159,7 +159,7 @@ class CoinGeckoProvider(Provider):
             "price_change_percentage": "24h",
         }
         cache_key = f"coingecko:resolve:{symbol}:{self.ctx.config.quote_currency}"
-        cached, hit = await self.ctx.cached(cache_key, self.ctx.config.cache_ttl)
+        cached, hit, cache_age = await self.ctx.cached(cache_key, self.ctx.config.cache_ttl)
         url = self._url(path, params)
         if hit:
             rows = cast(list[dict[str, Any]], cached)
@@ -181,6 +181,8 @@ class CoinGeckoProvider(Provider):
             capability=Capability.RESOLVE,
             url=url,
             cached=hit,
+            fetched_at=cache_fetched_at(cache_age if hit else None),
+            cache_age_seconds=cache_age if hit else None,
             notes=(f"symbols={symbol.lower()} include_tokens=all",),
         )
         self.ctx.record("resolve", prov)
@@ -189,7 +191,10 @@ class CoinGeckoProvider(Provider):
         # These rows already carry the market fields; reuse them below instead of
         # issuing a second /coins/markets request and burning free-tier quota.
         resolved = [row for row in rows if str(row.get("id")) == str(best["id"])]
-        if resolved:
+        # Only populate the rows cache on a fresh resolve. Re-storing cached rows would
+        # reset their stored time, making ``fetch_market`` report the market data as
+        # freshly fetched even though it came from an old cache entry.
+        if resolved and not hit:
             await self.ctx.remember(
                 f"coingecko:rows:{self.ctx.config.quote_currency}:{best['id']}", resolved
             )
@@ -220,7 +225,9 @@ class CoinGeckoProvider(Provider):
             "sparkline": "false",
         }
         cache_key = f"coingecko:meta:{coin_id}"
-        cached, hit = await self.ctx.cached(cache_key, self.ctx.config.cache_ttl * 5)
+        cached, hit, cache_age = await self.ctx.cached(
+            cache_key, self.ctx.config.cache_ttl * 5
+        )
         if hit:
             data, url = cast(dict[str, Any], cached), None
         else:
@@ -237,6 +244,8 @@ class CoinGeckoProvider(Provider):
             exchange_timestamp=parse_iso(data.get("last_updated")),
             url=url,
             cached=hit,
+            fetched_at=cache_fetched_at(cache_age if hit else None),
+            cache_age_seconds=cache_age if hit else None,
         )
         self.ctx.record("identity", prov)
 
@@ -291,13 +300,16 @@ class CoinGeckoProvider(Provider):
         }
         # Prefer rows already fetched during resolution.
         rows_key = f"coingecko:rows:{self.ctx.config.quote_currency}:{coin_id}"
-        preloaded, preloaded_hit = await self.ctx.cached(rows_key, self.ctx.config.cache_ttl)
+        preloaded, preloaded_hit, preloaded_age = await self.ctx.cached(
+            rows_key, self.ctx.config.cache_ttl
+        )
         cache_key = f"coingecko:market:{coin_id}:{quote}"
-        cached, hit = await self.ctx.cached(cache_key, self.ctx.config.cache_ttl)
+        cached, hit, cache_age = await self.ctx.cached(cache_key, self.ctx.config.cache_ttl)
         url: str | None = None
+        served_from_cache = preloaded_hit or hit
+        served_age = preloaded_age if preloaded_hit else (cache_age if hit else None)
         if preloaded_hit:
             rows = cast(list[dict[str, Any]], preloaded)
-            hit = False
         elif hit:
             rows = cast(list[dict[str, Any]], cached)
         else:
@@ -317,7 +329,9 @@ class CoinGeckoProvider(Provider):
             capability=Capability.AGG_MARKET,
             exchange_timestamp=parse_iso(row.get("last_updated")),
             url=url,
-            cached=hit,
+            cached=served_from_cache,
+            fetched_at=cache_fetched_at(served_age),
+            cache_age_seconds=served_age,
             notes=(f"vs_currency={quote}",),
         )
         self.ctx.record("market:aggregated", prov)

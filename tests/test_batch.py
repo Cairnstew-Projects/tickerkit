@@ -42,6 +42,7 @@ from tickerkit.models import (
     HistorySeries,
     Identity,
     Market,
+    MissingField,
     TickerSnapshot,
 )
 from tickerkit.providers.base import Provider
@@ -602,6 +603,69 @@ class TestCommandLine:
         rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out)))
         assert rows[0]["close"] == "100.0"
         assert rows[0]["sources"] == "ccxt:binance"
+
+    def test_history_fail_on_degraded_exits_nonzero(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The CI flag must apply to history's trust verdict, not just snapshots."""
+        candle = HistoryCandle(
+            timestamp=datetime(2024, 1, 1, tzinfo=UTC), close=100.0
+        )
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=HistoryRequest(timeframe="1d"),
+            data_quality=DataQuality(stale_flags=("ccxt:binance (age=1h)",)),
+            series=(
+                HistorySeries(
+                    source="ccxt:binance",
+                    symbol="BTC",
+                    timeframe="1d",
+                    quote_currency="USD",
+                    candles=(candle,),
+                ),
+            ),
+        )
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            return result
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_history", fake)
+        assert cli.main(["BTC", "--history", "--metrics", "--fail-on-degraded"]) == 1
+        # Without the flag the historical exit behaviour is unchanged.
+        assert cli.main(["BTC", "--history", "--metrics"]) == 0
+        capsys.readouterr()
+
+    def test_history_with_no_usable_candles_exits_nonzero(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A series that carries no usable candle is a failed result even without the flag."""
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=HistoryRequest(timeframe="1d"),
+            data_quality=DataQuality(
+                missing=(MissingField(field="history", reason="no usable candle"),)
+            ),
+            series=(
+                HistorySeries(
+                    source="ccxt:binance",
+                    symbol="BTC",
+                    timeframe="1d",
+                    quote_currency="USD",
+                    candles=(),
+                ),
+            ),
+        )
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            return result
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_history", fake)
+        assert cli.main(["BTC", "--history", "--metrics"]) == 1
+        capsys.readouterr()
 
     def test_summary_blocks_are_labelled(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

@@ -18,6 +18,7 @@ analogue of :mod:`tickerkit.reconcile`, one level down the time axis:
 
 from __future__ import annotations
 
+import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import replace
@@ -83,10 +84,18 @@ def expected_intervals(request: HistoryRequest, interval: int | None) -> int | N
         return None
     if request.start is None or request.end is None:
         return None
-    span = (as_utc(request.end) - as_utc(request.start)).total_seconds()
-    if span < 0:
+    # Count only interval timestamps that actually fall inside the request. A request
+    # from 12:30 to 14:30 for hourly candles contains 13:00 and 14:00, not three hours;
+    # the previous ``span // interval + 1`` counted the partial boundary as an interval.
+    start = as_utc(request.start).timestamp()
+    end = as_utc(request.end).timestamp()
+    if end < start:
         return None
-    return int(span // interval) + 1
+    first = math.ceil(start / interval) * interval
+    last = math.floor(end / interval) * interval
+    if last < first:
+        return 0
+    return int((last - first) // interval) + 1
 
 
 def build_coverage(
@@ -185,9 +194,38 @@ def build_history_consensus(
     raised while building it. A single source still produces a consensus, so downstream
     code has one shape to read regardless of how many venues replied.
     """
-    sources = [s for s in series if s.kind == "ohlcv" and s.candles]
+    sources: list[HistorySeries] = []
+    invalid_candles: dict[str, int] = {}
+    for source in series:
+        if source.kind != "ohlcv" or not source.candles:
+            continue
+        if not config.is_quote_equivalent(source.quote_currency):
+            continue
+        # A non-positive close is not a price. Keeping it in the median is how one bad
+        # source used to halve a two-venue series (100 + 0 -> 50) with no warning, so it
+        # is dropped per source and the drop is recorded.
+        valid = tuple(candle for candle in source.candles if candle.close > 0)
+        if len(valid) != len(source.candles):
+            invalid_candles[source.source] = len(source.candles) - len(valid)
+            source = replace(source, candles=valid)
+        if valid:
+            sources.append(source)
+
+    invalid_discrepancies = tuple(
+        Discrepancy(
+            kind="history_invalid_candle",
+            detail=(
+                f"{name} returned {count} candle(s) with a non-positive close; "
+                "they were dropped before consensus"
+            ),
+            left_source=name,
+        )
+        for name, count in sorted(invalid_candles.items())
+    )
     if not sources:
-        return None, ()
+        # No usable series remains, but the reason the candles were dropped is still a
+        # data-quality fact; returning an empty discrepancy list would hide it.
+        return None, invalid_discrepancies
 
     # Per-timestamp map of source name -> candle.
     by_ts: dict[datetime, dict[str, HistoryCandle]] = {}
@@ -205,6 +243,7 @@ def build_history_consensus(
 
     keep = set(names)
     excluded: tuple[str, ...] = ()
+    disputed = False
     method = "single_source" if len(sources) == 1 else "median"
     if len(sources) >= 3:
         # With three or more venues a large mean deviation is evidence about that venue,
@@ -214,6 +253,12 @@ def build_history_consensus(
         if candidates and survivors:
             keep, excluded = survivors, tuple(sorted(candidates))
             method = "median_outlier_trimmed"
+        elif candidates and not survivors:
+            # Every source looks anomalous relative to the median. There is no
+            # defensible subset to trim to, so the median stands — but it must not be
+            # presented as a clean consensus (the snapshot path does the same).
+            disputed = True
+            method = "median_disputed"
 
     candles: list[ConsensusCandle] = []
     for timestamp in sorted(by_ts):
@@ -244,7 +289,8 @@ def build_history_consensus(
     final = {c.timestamp: c.close for c in candles}
     deviations = _deviations_from(final, by_ts, names)
 
-    discrepancies: list[Discrepancy] = [
+    discrepancies: list[Discrepancy] = list(invalid_discrepancies)
+    discrepancies.extend(
         Discrepancy(
             kind="history_source_outlier",
             detail=(
@@ -256,7 +302,32 @@ def build_history_consensus(
             deviation_pct=deviations.get(name),
         )
         for name in excluded
-    ]
+    )
+
+    # A single surviving series cannot be cross-checked, and a set where every source
+    # looked anomalous has no defensible trim — exactly as on the snapshot path, say so
+    # rather than presenting the median as a clean consensus.
+    low_confidence = disputed or len(keep) < 2
+    if low_confidence and candles:
+        if disputed:
+            detail = (
+                f"history consensus is disputed: all {len(keep)} OHLCV source(s) "
+                f"deviate more than {threshold}% from the median, so no source could "
+                "be safely trimmed"
+            )
+        else:
+            detail = (
+                f"history consensus rests on {len(keep)} OHLCV source(s) "
+                f"({method}); it cannot be cross-checked"
+            )
+        discrepancies.append(
+            Discrepancy(
+                kind="history_consensus_low_confidence",
+                detail=detail,
+                left_source="history_set",
+                right_source="history_median",
+            )
+        )
 
     consensus = HistoryConsensus(
         timeframe=request.timeframe,
@@ -272,6 +343,7 @@ def build_history_consensus(
             truncated=any(s.coverage.truncated for s in sources if s.coverage),
             note=f"median of {len(keep)} source(s)",
         ),
+        low_confidence=low_confidence,
     )
     return consensus, tuple(discrepancies)
 
