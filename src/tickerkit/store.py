@@ -54,6 +54,16 @@ class QueryCache:
     async def get(self, key: str) -> Any | None:
         return await self._db.get(key)
 
+    async def get_meta(self, key: str) -> tuple[Any | None, float | None]:
+        """Return ``(value, age_seconds)``, so provider provenance keeps its age.
+
+        ``QueryCache`` is the persistent cache most callers pass to
+        ``TickerKit(cache=...)``; delegating this makes it a
+        :class:`~tickerkit.cache.CacheWithAge` instead of silently reporting an
+        unknown age (and a cache hit as freshly fetched).
+        """
+        return await self._db.get_meta(key)
+
     async def set(self, key: str, value: Any, ttl: float) -> None:
         await self._db.set(key, value, ttl)
 

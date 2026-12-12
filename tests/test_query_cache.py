@@ -13,6 +13,7 @@ import pytest
 
 from tickerkit import (
     Cache,
+    CacheWithAge,
     Candle,
     Capability,
     ConsensusCandle,
@@ -247,6 +248,20 @@ async def test_query_cache_save_load_snapshot(tmp_path) -> None:
         # case-insensitive ticker, immortal default TTL
         assert await qc.load_snapshot("btc") == loaded
         assert await qc.load_snapshot("ETH") is None
+    finally:
+        qc.close()
+
+
+async def test_query_cache_reports_hit_age(tmp_path) -> None:
+    """The persistent cache must report age, not look like a fresh fetch."""
+    qc = QueryCache(tmp_path / "queries.sqlite3")
+    try:
+        assert isinstance(qc, CacheWithAge)
+        await qc.set("provider-key", {"v": 1}, ttl=-1)
+        value, age = await qc.get_meta("provider-key")
+        assert value == {"v": 1}
+        assert age is not None and age >= 0.0
+        assert await qc.get_meta("missing") == (None, None)
     finally:
         qc.close()
 
