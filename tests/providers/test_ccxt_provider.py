@@ -369,6 +369,14 @@ class TestMarketRanking:
         )
         assert _prefer_quote(refs, "USD", frozenset({"USDT"})).symbol == "BTC/USDT"
 
+    def test_prefer_quote_accepts_a_custom_configured_stablecoin(self) -> None:
+        """A configured equivalent need not be in the built-in preference list."""
+        refs = (
+            MarketRef("x", "BTC/EUR", "EUR", "spot"),
+            MarketRef("x", "BTC/TUSD", "TUSD", "spot"),
+        )
+        assert _prefer_quote(refs, "USD", frozenset({"TUSD"})).symbol == "BTC/TUSD"
+
 
 @pytest.mark.asyncio
 async def test_scan_prefers_spot_matching_the_quote_currency() -> None:

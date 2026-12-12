@@ -485,6 +485,8 @@ class TestApplyConsensus:
         prov = out.market.provenance["market:price"]
         assert prov.source.startswith("consensus(median")
         assert prov.capability is Capability.VENUE_TICKER
+        # The field-group map must point at the same provenance the market carries.
+        assert out.data_quality.provenance["market:price"] == prov
 
     def test_market_price_provenance_falls_back_to_the_aggregator(self) -> None:
         now = utcnow()

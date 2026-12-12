@@ -1026,6 +1026,11 @@ def _prefer_quote(
         for candidate in refs:
             if candidate.quote_currency.upper() == preferred:
                 return candidate
+    # A user-configured stablecoin need not appear in the built-in preference list;
+    # any quote the config declares equivalent is acceptable rather than dropped.
+    for candidate in refs:
+        if candidate.quote_currency.upper() in allowed:
+            return candidate
     return None
 
 

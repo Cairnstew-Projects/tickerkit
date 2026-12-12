@@ -567,8 +567,17 @@ def apply_consensus(
         stale.append(
             f"aggregator:{aggregated_source} (age={_age_text(aggregated_at, as_utc(now))})"
         )
+    # `data_quality.provenance` is the field-group map consumers read to answer "where
+    # did this number come from". Add the price provenance there too, alongside the
+    # per-field aggregator entries; recording it only on `market.provenance` left the
+    # documented lookup for the returned price missing.
+    quality_provenance = dict(snapshot.data_quality.provenance)
+    price_provenance = provenance.get("market:price")
+    if price_provenance is not None:
+        quality_provenance["market:price"] = price_provenance
     quality = replace(
         snapshot.data_quality,
+        provenance=quality_provenance,
         discrepancies=tuple(discrepancies),
         excluded_outliers=consensus.excluded,
         stale_flags=tuple(stale),

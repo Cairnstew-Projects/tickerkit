@@ -259,7 +259,13 @@ async def _run_history(args: argparse.Namespace) -> int:
         _print_quality(result)
 
     # A history request that returned nothing at all is a failure worth a non-zero exit.
-    return 0 if result.series else 1
+    if not result.series:
+        return 1
+    # ``--fail-on-degraded`` applies to history too: its trust verdict is the same shape
+    # as a snapshot's, so a pipeline must not get an exit 0 for a degraded replay.
+    if args.fail_on_degraded and result.data_quality.status != "ok":
+        return 1
+    return 0
 
 
 async def _run(args: argparse.Namespace) -> int:
