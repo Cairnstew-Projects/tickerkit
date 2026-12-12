@@ -105,7 +105,7 @@ jobs:
 
       - name: Check usage budget
         id: gate
-        uses: Cairnstew/opencode-ci@v0.6.0
+        uses: Cairnstew/opencode-ci@v0.6.1
         with:
           command: gate
           oidc: true
@@ -123,7 +123,7 @@ jobs:
       - name: Recommend and implement
         id: feature
         if: steps.gate.outputs.should_run == 'true'
-        uses: Cairnstew/opencode-ci@v0.6.0
+        uses: Cairnstew/opencode-ci@v0.6.1
         with:
           command: run
           prompt-template: feature
