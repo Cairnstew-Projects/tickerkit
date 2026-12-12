@@ -45,7 +45,7 @@ jobs:
        github.actor != 'github-actions[bot]' &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     environment: ${{ github.event_name == 'workflow_dispatch' && 'production' || 'pr-review' }}
     permissions:
       contents: write
@@ -163,7 +163,9 @@ jobs:
             request=${{ env.TITLE }}
           diff: ${{ runner.temp }}/pr.diff
           artifacts-dir: ${{ runner.temp }}/opencode-ci-run
-          timeout: 30m
+          # A multi-thousand-line diff can exceed 30 minutes; keep the agent
+          # timeout below the job timeout so artifact upload and validation run.
+          timeout: 45m
           oidc: true
           oidc-client-id: ${{ github.event_name == 'workflow_dispatch' && 'sk_8bb5b7cb-f772-4b85-a24a-d114974e9084' || 'sk_8207a89a-dfe0-4801-87e1-4294a902f42b' }}
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
