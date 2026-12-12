@@ -260,7 +260,10 @@ class Market:
     @property
     def price(self) -> float | None:
         """Best available price: venue consensus, else aggregator. Never fabricated."""
-        return self.consensus_price if self.consensus_price is not None else self.aggregated_price
+        price = self.consensus_price if self.consensus_price is not None else self.aggregated_price
+        if price is None or not math.isfinite(price) or price <= 0:
+            return None
+        return price
 
 
 

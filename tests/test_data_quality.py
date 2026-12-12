@@ -272,3 +272,37 @@ class TestHistoryNonPositiveCloses:
         assert consensus is None
         # The drop is still recorded even when no usable source remains.
         assert [d.kind for d in discrepancies] == ["history_invalid_candle"]
+
+    def test_every_source_anomalous_is_disputed_not_clean(self) -> None:
+        """Two tight clusters leave no defensible trim; the median must not read clean."""
+        start = datetime(2024, 1, 1, tzinfo=UTC)
+        request = HistoryRequest(timeframe="1d", start=start, end=start)
+        series = [
+            _history_series("a", [100.0], start),
+            _history_series("b", [100.0], start),
+            _history_series("c", [200.0], start),
+            _history_series("d", [200.0], start),
+        ]
+
+        consensus, discrepancies = build_history_consensus(series, Config(), request)
+
+        assert consensus is not None
+        assert consensus.method == "median_disputed"
+        assert consensus.low_confidence is True
+        assert consensus.candles[0].close == pytest.approx(150.0)
+        assert any(
+            d.kind == "history_consensus_low_confidence" for d in discrepancies
+        )
+
+
+def test_non_positive_aggregator_price_is_not_a_price() -> None:
+    """A 0/negative aggregator price is missing data, not a usable price."""
+    from tickerkit.core import _merge_markets
+
+    market = Market(quote_currency="USD", aggregated_price=0.0, market_cap=123.0)
+
+    merged, provenance = _merge_markets([market], "USD", {})
+
+    assert merged.aggregated_price is None
+    assert merged.market_cap == pytest.approx(123.0)
+    assert "market:aggregated_price" not in provenance

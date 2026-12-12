@@ -390,8 +390,13 @@ def apply_consensus(
     aggregated_at = as_utc(aggregated_prov.exchange_timestamp) if (
         aggregated_prov is not None and aggregated_prov.exchange_timestamp is not None
     ) else None
+    # Normalise the aggregator price once: 0/negative/NaN is not a price, and treating
+    # it as one would let a priceless snapshot read as usable.
+    aggregated_price = finite(snapshot.market.aggregated_price)
+    if aggregated_price is not None and aggregated_price <= 0:
+        aggregated_price = None
     aggregator_stale = (
-        snapshot.market.aggregated_price is not None
+        aggregated_price is not None
         and aggregated_at is not None
         and (as_utc(now) - aggregated_at).total_seconds() > config.aggregator_stale_seconds
     )
@@ -410,28 +415,38 @@ def apply_consensus(
                     f"(age={_age_text(aggregated_at, as_utc(now))})"
                 ),
                 left_source=aggregated_source,
-                left_value=snapshot.market.aggregated_price,
+                left_value=aggregated_price,
             )
         )
     else:
         discrepancies.extend(
             cross_check(
                 consensus,
-                snapshot.market.aggregated_price,
+                aggregated_price,
                 aggregated_source,
                 config.aggregator_check_pct,
             )
         )
     for exchange in consensus.excluded:
         deviation = consensus.deviations_pct.get(exchange)
+        if deviation is None:
+            reason = "was excluded from the consensus as an outlier"
+        elif abs(deviation) > config.outlier_pct:
+            reason = (
+                f"deviated more than {config.outlier_pct:g}% from the median "
+                f"(deviation {deviation:+.3f}%) and was excluded from the consensus"
+            )
+        else:
+            # The gross bound did not fire; the MAD z-score test is what excluded it.
+            reason = (
+                f"was a robust statistical outlier (deviation {deviation:+.3f}% from "
+                f"the median, inside the {config.outlier_pct:g}% gross bound) and was "
+                "excluded from the consensus"
+            )
         discrepancies.append(
             Discrepancy(
                 kind="outlier_excluded",
-                detail=(
-                    f"{exchange} deviated more than {config.outlier_pct}% from the median "
-                    "and was excluded from the consensus"
-                    + (f" (deviation {deviation:+.3f}%)" if deviation is not None else "")
-                ),
+                detail=f"{exchange} {reason}",
                 left_source=exchange,
                 left_value=venue_prices.get(exchange),
                 right_source="consensus(median)",
@@ -540,7 +555,7 @@ def apply_consensus(
                 "each venues[] entry",
             ),
         )
-    elif aggregated_prov is not None:
+    elif aggregated_price is not None and aggregated_prov is not None:
         # No venue consensus: ``Market.price`` falls back to the aggregator price.
         provenance["market:price"] = aggregated_prov
 
@@ -551,6 +566,7 @@ def apply_consensus(
         consensus_inputs=consensus.inputs,
         consensus_spread_pct=consensus.spread_pct,
         consensus_low_confidence=consensus.low_confidence,
+        aggregated_price=aggregated_price,
         provenance=provenance,
     )
     missing = snapshot.data_quality.missing

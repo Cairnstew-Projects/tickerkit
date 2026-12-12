@@ -437,6 +437,17 @@ class TestApplyConsensus:
         assert out.market.price == 42.0
         assert out.market.consensus_price is None
 
+    def test_invalid_aggregator_price_is_missing_not_usable(self) -> None:
+        """0/negative is not a price: the result must fail, not report a clean 0."""
+        snap = snapshot_with((), aggregated_price=0.0)
+        out = apply_consensus(snap, Config(), utcnow())
+
+        assert out.market.price is None
+        assert out.market.aggregated_price is None
+        assert any(m.field == "market.price" for m in out.data_quality.missing)
+        assert out.data_quality.status == "failed"
+        assert "market:price" not in out.market.provenance
+
     def test_summarise_reports_the_outcome(self) -> None:
         venues = (
             venue("a", 100.0, 100.0),

@@ -41,6 +41,7 @@ from .models import (
     Trade,
     VenueTicker,
     as_utc,
+    finite,
     utcnow,
 )
 from .normalise import epoch_s_to_utc, parse_iso
@@ -1112,6 +1113,14 @@ def _merge_markets(
             value = getattr(market, name)
             if value is None:
                 continue
+            if name == "aggregated_price":
+                # A non-positive or non-finite price is not a price. Dropping it here
+                # keeps Market.price from presenting 0/NaN as usable data and lets a
+                # lower-priority aggregator (or the missing-field explanation) take over.
+                price = finite(value)
+                if price is None or price <= 0:
+                    continue
+                value = price
             values[name] = value
             contributed = True
             if source is not None:

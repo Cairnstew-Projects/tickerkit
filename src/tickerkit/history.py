@@ -243,6 +243,7 @@ def build_history_consensus(
 
     keep = set(names)
     excluded: tuple[str, ...] = ()
+    disputed = False
     method = "single_source" if len(sources) == 1 else "median"
     if len(sources) >= 3:
         # With three or more venues a large mean deviation is evidence about that venue,
@@ -252,6 +253,12 @@ def build_history_consensus(
         if candidates and survivors:
             keep, excluded = survivors, tuple(sorted(candidates))
             method = "median_outlier_trimmed"
+        elif candidates and not survivors:
+            # Every source looks anomalous relative to the median. There is no
+            # defensible subset to trim to, so the median stands — but it must not be
+            # presented as a clean consensus (the snapshot path does the same).
+            disputed = True
+            method = "median_disputed"
 
     candles: list[ConsensusCandle] = []
     for timestamp in sorted(by_ts):
@@ -297,17 +304,26 @@ def build_history_consensus(
         for name in excluded
     )
 
-    # A single surviving series cannot be cross-checked, so — exactly as the snapshot path
-    # does for one venue — say so rather than presenting the median as defended.
-    low_confidence = len(keep) < 2
+    # A single surviving series cannot be cross-checked, and a set where every source
+    # looked anomalous has no defensible trim — exactly as on the snapshot path, say so
+    # rather than presenting the median as a clean consensus.
+    low_confidence = disputed or len(keep) < 2
     if low_confidence and candles:
+        if disputed:
+            detail = (
+                f"history consensus is disputed: all {len(keep)} OHLCV source(s) "
+                f"deviate more than {threshold}% from the median, so no source could "
+                "be safely trimmed"
+            )
+        else:
+            detail = (
+                f"history consensus rests on {len(keep)} OHLCV source(s) "
+                f"({method}); it cannot be cross-checked"
+            )
         discrepancies.append(
             Discrepancy(
                 kind="history_consensus_low_confidence",
-                detail=(
-                    f"history consensus rests on {len(keep)} OHLCV source(s) "
-                    f"({method}); it cannot be cross-checked"
-                ),
+                detail=detail,
                 left_source="history_set",
                 right_source="history_median",
             )

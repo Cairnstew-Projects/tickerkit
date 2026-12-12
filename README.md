@@ -399,8 +399,9 @@ How sources combine:
 - **OHLCV venues** (exchanges) merge into a per-interval median consensus. A venue whose
   closes deviate by more than `history_discrepancy_pct` (default `1.0%`) from the running
   median is excluded and recorded as a `history_source_outlier` discrepancy. A consensus
-  resting on a single surviving series is marked `low_confidence` and recorded as
-  `history_consensus_low_confidence`, mirroring the snapshot path.
+  resting on a single surviving series — or one where every source looked anomalous, so
+  no defensible trim exists (`median_disputed`) — is marked `low_confidence` and recorded
+  as `history_consensus_low_confidence`, mirroring the snapshot path.
 - **Close-only aggregators** (CoinGecko `market_chart/range`, DefiLlama `chart`) never
   build the series — they audit it, and a systematic deviation from the consensus is
   recorded as a `history_reference_vs_consensus` discrepancy.
