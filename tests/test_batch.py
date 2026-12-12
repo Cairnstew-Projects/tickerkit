@@ -42,6 +42,7 @@ from tickerkit.models import (
     HistorySeries,
     Identity,
     Market,
+    MissingField,
     TickerSnapshot,
 )
 from tickerkit.providers.base import Provider
@@ -634,6 +635,36 @@ class TestCommandLine:
         assert cli.main(["BTC", "--history", "--metrics", "--fail-on-degraded"]) == 1
         # Without the flag the historical exit behaviour is unchanged.
         assert cli.main(["BTC", "--history", "--metrics"]) == 0
+        capsys.readouterr()
+
+    def test_history_with_no_usable_candles_exits_nonzero(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A series that carries no usable candle is a failed result even without the flag."""
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=HistoryRequest(timeframe="1d"),
+            data_quality=DataQuality(
+                missing=(MissingField(field="history", reason="no usable candle"),)
+            ),
+            series=(
+                HistorySeries(
+                    source="ccxt:binance",
+                    symbol="BTC",
+                    timeframe="1d",
+                    quote_currency="USD",
+                    candles=(),
+                ),
+            ),
+        )
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            return result
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_history", fake)
+        assert cli.main(["BTC", "--history", "--metrics"]) == 1
         capsys.readouterr()
 
     def test_summary_blocks_are_labelled(

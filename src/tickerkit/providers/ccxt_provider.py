@@ -958,7 +958,7 @@ def _parse_interval(value: object) -> float | None:
         number = float(value)
         if number <= 0:
             return None
-        if number > 1000:  # clearly milliseconds
+        if number > 24 * 60:  # above a day in minutes: clearly milliseconds
             return number / 3_600_000.0
         if number <= 24:  # hours
             return number

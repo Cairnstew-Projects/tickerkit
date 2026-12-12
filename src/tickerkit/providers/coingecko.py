@@ -191,7 +191,10 @@ class CoinGeckoProvider(Provider):
         # These rows already carry the market fields; reuse them below instead of
         # issuing a second /coins/markets request and burning free-tier quota.
         resolved = [row for row in rows if str(row.get("id")) == str(best["id"])]
-        if resolved:
+        # Only populate the rows cache on a fresh resolve. Re-storing cached rows would
+        # reset their stored time, making ``fetch_market`` report the market data as
+        # freshly fetched even though it came from an old cache entry.
+        if resolved and not hit:
             await self.ctx.remember(
                 f"coingecko:rows:{self.ctx.config.quote_currency}:{best['id']}", resolved
             )

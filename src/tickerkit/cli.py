@@ -259,7 +259,9 @@ async def _run_history(args: argparse.Namespace) -> int:
         _print_quality(result)
 
     # A history request that returned nothing at all is a failure worth a non-zero exit.
-    if not result.series:
+    # ``usable`` also catches a candleless or wholly invalid series, which the new trust
+    # verdict marks ``failed`` even though the series list is non-empty.
+    if not result.series or not result.data_quality.usable:
         return 1
     # ``--fail-on-degraded`` applies to history too: its trust verdict is the same shape
     # as a snapshot's, so a pipeline must not get an exit 0 for a degraded replay.

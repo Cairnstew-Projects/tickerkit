@@ -435,7 +435,9 @@ async def test_stablecoin_quote_is_preserved_and_explained() -> None:
         ("1d", 24.0),
         ("30m", 0.5),
         (8, 8.0),            # hours
+        (60, 1.0),           # minutes
         (480, 8.0),          # minutes
+        (1440, 24.0),        # minutes (one day)
         (8 * 3600_000, 8.0),  # milliseconds
         (None, None),
         ("bogus", None),
