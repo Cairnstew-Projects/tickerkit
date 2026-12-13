@@ -816,6 +816,7 @@ tickerkit BTC                          # short digest
 tickerkit BTC --json                   # full JSON snapshot
 tickerkit BTC --report                 # full human-readable report
 tickerkit BTC --markdown               # the report as a fenced markdown block
+tickerkit BTC --report --sections summary,quality  # choose report sections
 tickerkit BTC --metrics                # one flat JSON row (pipeline shape)
 tickerkit BTC ETH --csv                # one CSV metrics row per asset
 tickerkit BTC --fail-on-degraded       # exit 1 unless status == "ok" (for CI/pipelines)

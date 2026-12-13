@@ -23,6 +23,7 @@ from .cache import SQLiteCache
 from .config import Config
 from .models import HistoryResult, TickerSnapshot, jsonify
 from .render import (
+    _validate_sections,
     flat_metrics,
     history_flat_metrics,
     history_summary_block,
@@ -33,6 +34,14 @@ from .render import (
     render_report,
     rows_to_csv,
 )
+
+
+def _section_list(value: str) -> tuple[str, ...]:
+    """Parse a comma-separated ``--sections`` value into section names."""
+    names = tuple(part.strip() for part in value.split(",") if part.strip())
+    if not names:
+        raise argparse.ArgumentTypeError("give at least one section name")
+    return names
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -69,6 +78,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--markdown", action="store_true", help="print the report as a fenced markdown block"
+    )
+    parser.add_argument(
+        "--sections",
+        type=_section_list,
+        default=None,
+        metavar="NAMES",
+        help=(
+            "comma-separated sections for --report/--markdown, e.g. summary,venues; "
+            "history uses summary,sources,consensus,quality,provenance "
+            "(default: every section that format normally prints)"
+        ),
     )
     parser.add_argument(
         "--metrics",
@@ -149,6 +169,42 @@ def _overrides(args: argparse.Namespace) -> dict[str, Any]:
         "outlier_pct": args.outlier_pct,
         "stale_seconds": args.stale_seconds,
     }
+
+
+def _check_sections(args: argparse.Namespace) -> int | None:
+    """Reject a section list that no output mode would consume."""
+    if args.sections is None:
+        return None
+    # Match the output precedence below: frames, csv and metrics win over
+    # report/markdown, so --sections would otherwise be silently ignored.
+    reports = (
+        args.frames is None
+        and not args.csv
+        and not args.metrics
+        and (args.report or args.markdown)
+    )
+    if not reports:
+        print(
+            "--sections only applies to --report or --markdown output; another output "
+            "mode takes precedence",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        _validate_sections(args.sections, history=args.history)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    return None
+
+
+def _with_sections(
+    renderer: Any, result: Any, sections: tuple[str, ...] | None
+) -> str:
+    """Render a report with an explicit section list, or the renderer's default."""
+    if sections is None:
+        return renderer(result)
+    return renderer(result, sections=sections)
 
 
 def _print_quality(snapshot: Any) -> None:
@@ -243,9 +299,17 @@ async def _run_history(args: argparse.Namespace) -> int:
     elif args.metrics:
         print(json.dumps(jsonify(history_flat_metrics(result)), indent=2, default=str))
     elif args.report:
-        print(render_history_report(result))
+        try:
+            print(_with_sections(render_history_report, result, args.sections))
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
     elif args.markdown:
-        print(render_history_markdown(result))
+        try:
+            print(_with_sections(render_history_markdown, result, args.sections))
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
     elif args.json:
         print(result.to_json())
     else:
@@ -271,6 +335,8 @@ async def _run_history(args: argparse.Namespace) -> int:
 
 
 async def _run(args: argparse.Namespace) -> int:
+    if (usage_error := _check_sections(args)) is not None:
+        return usage_error
     if args.history:
         return await _run_history(args)
 
@@ -292,11 +358,19 @@ async def _run(args: argparse.Namespace) -> int:
     elif args.report:
         for snap in snapshots:
             _banner(snap, len(snapshots))
-            print(render_report(snap))
+            try:
+                print(_with_sections(render_report, snap, args.sections))
+            except ValueError as exc:
+                print(exc, file=sys.stderr)
+                return 2
     elif args.markdown:
         for snap in snapshots:
             _banner(snap, len(snapshots))
-            print(render_markdown(snap))
+            try:
+                print(_with_sections(render_markdown, snap, args.sections))
+            except ValueError as exc:
+                print(exc, file=sys.stderr)
+                return 2
     elif args.json:
         docs = [json.loads(snap.to_json()) for snap in snapshots]
         print(json.dumps(docs if len(docs) > 1 else docs[0], indent=2, default=str))

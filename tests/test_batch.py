@@ -721,6 +721,124 @@ class TestCommandLine:
         assert not called, "history ran despite the multi-ticker refusal"
         assert "single ticker" in capsys.readouterr().err
 
+    @pytest.mark.parametrize("flag", ["--report", "--markdown"])
+    def test_sections_selects_snapshot_report_sections(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        flag: str,
+    ) -> None:
+        """CLI users can request the same composable sections as render_report()."""
+        snap = TickerSnapshot(
+            identity=Identity(symbol="BTC", name="Bitcoin"),
+            market=Market(quote_currency="USD", consensus_price=100.0),
+            data_quality=DataQuality(),
+            query="BTC",
+        )
+
+        async def fake(tickers: Any, **_: Any) -> Any:
+            return [snap for _ in tickers]
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        assert cli.main(["BTC", flag, "--sections", "summary,quality"]) == 0
+        out = capsys.readouterr().out
+        assert "SUMMARY" in out
+        assert "DATA QUALITY" in out
+        assert "VENUES" not in out
+        assert "PROVENANCE" not in out
+
+    @pytest.mark.parametrize("flag", ["--report", "--markdown"])
+    def test_sections_selects_history_report_sections(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        flag: str,
+    ) -> None:
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=HistoryRequest(timeframe="1d"),
+            data_quality=DataQuality(),
+            series=(
+                HistorySeries(
+                    source="ccxt:binance",
+                    symbol="BTC",
+                    timeframe="1d",
+                    quote_currency="USD",
+                    candles=(HistoryCandle(timestamp=datetime(2024, 1, 1, tzinfo=UTC), close=100.0),),
+                ),
+            ),
+        )
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            return result
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_history", fake)
+        assert cli.main(["BTC", "--history", flag, "--sections", "summary,quality"]) == 0
+        out = capsys.readouterr().out
+        assert "HISTORY" in out
+        assert "DATA QUALITY" in out
+        assert "SOURCES" not in out
+
+    def test_unknown_section_is_a_usage_error(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        snap = TickerSnapshot(
+            identity=Identity(symbol="BTC"),
+            market=Market(quote_currency="USD", consensus_price=100.0),
+            data_quality=DataQuality(),
+        )
+        called = False
+
+        async def fake(tickers: Any, **_: Any) -> Any:
+            nonlocal called
+            called = True
+            return [snap for _ in tickers]
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        assert cli.main(["BTC", "--report", "--sections", "nope"]) == 2
+        assert not called, "an unknown section still spent the fetch"
+        assert "unknown section" in capsys.readouterr().err
+
+    def test_sections_without_report_is_a_usage_error(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        called = False
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            nonlocal called
+            called = True
+            return []
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        assert cli.main(["BTC", "--sections", "summary"]) == 2
+        assert not called, "a no-op --sections still spent the fetch"
+        assert "--report" in capsys.readouterr().err
+
+    def test_sections_with_higher_precedence_output_is_a_usage_error(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        called = False
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            nonlocal called
+            called = True
+            return []
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        assert cli.main(["BTC", "--report", "--metrics", "--sections", "summary"]) == 2
+        assert not called, "a no-op --sections still spent the fetch"
+        assert "precedence" in capsys.readouterr().err
+
 
 def test_batch_api_is_reachable_from_the_package_root() -> None:
     """The convenience wrappers must expose the same batch behaviour as the class."""
