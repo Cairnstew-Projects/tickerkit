@@ -362,12 +362,34 @@ def quality_block(snap: QualityCarrier, *, indent: str = "") -> str:
 
 # --------------------------------------------------------------------------- composites
 
+#: Section names accepted by :func:`render_report` and :func:`render_markdown`.
+_SNAPSHOT_SECTIONS = (
+    "summary",
+    "venues",
+    "orderbook",
+    "derivatives",
+    "onchain",
+    "quality",
+    "provenance",
+)
+#: Section names accepted by :func:`render_history_report` and its markdown form.
+_HISTORY_SECTIONS = ("summary", "sources", "consensus", "quality", "provenance")
+
+
+def _validate_sections(
+    sections: tuple[str, ...], *, history: bool = False
+) -> None:
+    """Raise ``ValueError`` if ``sections`` names a block the report cannot render."""
+    allowed = _HISTORY_SECTIONS if history else _SNAPSHOT_SECTIONS
+    for name in sections:
+        if name not in allowed:
+            raise ValueError(f"unknown section {name!r}; choose from {sorted(allowed)}")
+
 
 def render_report(
     snap: TickerSnapshot,
     *,
-    sections: tuple[str, ...] = ("summary", "venues", "orderbook", "derivatives",
-                                  "onchain", "quality", "provenance"),
+    sections: tuple[str, ...] = _SNAPSHOT_SECTIONS,
     indent: str = "",
     provenance_top: int | None = None,
 ) -> str:
@@ -376,6 +398,7 @@ def render_report(
     ``sections`` selects which blocks appear, in the given order; an empty tuple renders
     only the summary.
     """
+    _validate_sections(sections)
     builders: dict[str, Any] = {
         "summary": lambda: summary_block(snap, indent=indent),
         "venues": lambda: venues_table(snap, indent=indent),
@@ -400,10 +423,8 @@ def render_report(
             if provenance_top is not None:
                 lines = block.splitlines()
                 block = "\n".join(lines[: provenance_top + 2])
-        elif name in builders:
-            block = builders[name]()
         else:
-            raise ValueError(f"unknown section {name!r}; choose from {sorted(titles)}")
+            block = builders[name]()
         parts.append(f"{indent}--- {titles[name]} ---\n{block}")
     return "\n".join(parts)
 
@@ -515,10 +536,11 @@ def history_consensus_table(
 def render_history_report(
     result: HistoryResult,
     *,
-    sections: tuple[str, ...] = ("summary", "sources", "consensus", "quality", "provenance"),
+    sections: tuple[str, ...] = _HISTORY_SECTIONS,
     indent: str = "",
 ) -> str:
     """A complete human-readable history report."""
+    _validate_sections(sections, history=True)
     builders: dict[str, Any] = {
         "summary": lambda: history_summary_block(result, indent=indent),
         "sources": lambda: history_sources_table(result, indent=indent),
@@ -536,10 +558,8 @@ def render_history_report(
     for name in sections:
         if name == "provenance":
             block = provenance_table(result, indent=indent)
-        elif name in builders:
-            block = builders[name]()
         else:
-            raise ValueError(f"unknown section {name!r}; choose from {sorted(titles)}")
+            block = builders[name]()
         parts.append(f"{indent}--- {titles[name]} ---\n{block}")
     return "\n".join(parts)
 

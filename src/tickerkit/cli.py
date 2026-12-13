@@ -23,6 +23,7 @@ from .cache import SQLiteCache
 from .config import Config
 from .models import HistoryResult, TickerSnapshot, jsonify
 from .render import (
+    _validate_sections,
     flat_metrics,
     history_flat_metrics,
     history_summary_block,
@@ -172,12 +173,27 @@ def _overrides(args: argparse.Namespace) -> dict[str, Any]:
 
 def _check_sections(args: argparse.Namespace) -> int | None:
     """Reject a section list that no output mode would consume."""
-    if args.sections is not None and not (args.report or args.markdown):
+    if args.sections is None:
+        return None
+    # Match the output precedence below: frames, csv and metrics win over
+    # report/markdown, so --sections would otherwise be silently ignored.
+    reports = (
+        args.frames is None
+        and not args.csv
+        and not args.metrics
+        and (args.report or args.markdown)
+    )
+    if not reports:
         print(
-            "--sections requires --report or --markdown; it has no effect on other "
-            "output formats",
+            "--sections only applies to --report or --markdown output; another output "
+            "mode takes precedence",
             file=sys.stderr,
         )
+        return 2
+    try:
+        _validate_sections(args.sections, history=args.history)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
         return 2
     return None
 

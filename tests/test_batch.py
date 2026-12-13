@@ -791,14 +791,18 @@ class TestCommandLine:
             market=Market(quote_currency="USD", consensus_price=100.0),
             data_quality=DataQuality(),
         )
+        called = False
 
         async def fake(tickers: Any, **_: Any) -> Any:
+            nonlocal called
+            called = True
             return [snap for _ in tickers]
 
         from tickerkit import cli
 
         monkeypatch.setattr(cli, "aget_tickers", fake)
         assert cli.main(["BTC", "--report", "--sections", "nope"]) == 2
+        assert not called, "an unknown section still spent the fetch"
         assert "unknown section" in capsys.readouterr().err
 
     def test_sections_without_report_is_a_usage_error(
@@ -817,6 +821,23 @@ class TestCommandLine:
         assert cli.main(["BTC", "--sections", "summary"]) == 2
         assert not called, "a no-op --sections still spent the fetch"
         assert "--report" in capsys.readouterr().err
+
+    def test_sections_with_higher_precedence_output_is_a_usage_error(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        called = False
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            nonlocal called
+            called = True
+            return []
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        assert cli.main(["BTC", "--report", "--metrics", "--sections", "summary"]) == 2
+        assert not called, "a no-op --sections still spent the fetch"
+        assert "precedence" in capsys.readouterr().err
 
 
 def test_batch_api_is_reachable_from_the_package_root() -> None:
