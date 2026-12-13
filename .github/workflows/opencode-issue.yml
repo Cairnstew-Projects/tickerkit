@@ -100,6 +100,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE_NUMBER: ${{ steps.ctx.outputs.issue }}
+          UPSTREAM: ${{ inputs.upstream }}
         run: |
           set -euo pipefail
           json="$RUNNER_TEMP/issue.json"
@@ -122,6 +123,19 @@ jobs:
           ' "$json" > "$RUNNER_TEMP/upstream.md"
           printf 'title=%s\n' "$(jq -r '.title | gsub("\n"; " ")' "$json")" >> "$GITHUB_OUTPUT"
           wc -c "$RUNNER_TEMP/issue.md"
+
+          # Pause while an upstream fix is outstanding. The symptom cannot be
+          # fixed in this repository, and re-running the fix loop would churn on
+          # it; the watcher restarts the issue (with `upstream=`) once the
+          # upstream issue closes.
+          paused=false
+          if [ -z "${UPSTREAM:-}" ] && jq -e 'any(.labels[]?.name; . == "upstream:pending")' "$json" > /dev/null; then
+            paused=true
+          fi
+          echo "paused=$paused" >> "$GITHUB_OUTPUT"
+          if [ "$paused" = "true" ]; then
+            echo "::notice title=Paused: upstream pending::This issue has an upstream fix outstanding; the watcher restarts it when the upstream issue closes."
+          fi
 
       - name: Restore usage ledger
         uses: actions/cache/restore@v6
@@ -163,7 +177,7 @@ jobs:
 
       - name: Triage and fix
         id: run
-        if: steps.gate.outputs.should_run == 'true'
+        if: steps.gate.outputs.should_run == 'true' && steps.issue.outputs.paused != 'true'
         uses: Cairnstew/opencode-ci@v0.6.1
         with:
           command: run
