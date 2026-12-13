@@ -44,17 +44,23 @@ the PR is merged or closed — which is what the red X's on bot branches are. A
 token with `contents: write` (a fine-grained PAT, or an App installation token)
 is not held, so `ci.yml` runs on the PR normally.
 
-The App as provisioned (`opencode-ci-network`, ID `6184380`) has **`Issues:
-Read and write` and `Metadata: Read` only** — `Contents` is deliberately not
-granted, because upstream filing does not need it. The mint step therefore
-requests `contents` and `pull-requests` explicitly, fails, and logs an "App
-token unavailable" warning, leaving the fallback in place. To make CI run on
-bot PRs, pick one:
+The App (`opencode-ci-network`, ID `6184380`) is configured with `Contents:
+Read and write` and `Pull requests: Read and write`; upstream filing only needs
+`Issues`, so this pair exists solely for PR pushes.
 
-- grant the App `Contents: Read and write` plus `Pull requests: Read and write`
-  (widens a credential installed on every upstream repository), or
-- set `OPENCODE_CI_PR_TOKEN` to a fine-grained PAT scoped to this repository
-  with `Contents: Read and write` and `Pull requests: Read and write`.
+**Raising a permission on the App is not enough.** Each installation keeps the
+set it was granted at install time until the account accepts the request, so the
+mint fails with HTTP 422 `The permissions requested are not granted to this
+installation` until **Settings → Applications → opencode-ci-network →
+Configure → Review request** is accepted. That is why the mint step here is
+`continue-on-error` with an "App token unavailable" warning rather than a hard
+failure: the fallback keeps the workflows running.
+
+Once the installation is accepted, `ci.yml` runs on bot PRs with no other
+change. If it cannot be accepted, set `OPENCODE_CI_PR_TOKEN` to a fine-grained
+PAT scoped to this repository with `Contents: Read and write` and `Pull
+requests: Read and write` — it is preferred over the App token in the fallback
+order.
 
 Feature and harden PRs are still reviewed through `workflow_dispatch`; the
 `pull_request` path skips both bot actors, which also keeps the pr-review
