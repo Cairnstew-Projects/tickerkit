@@ -12,8 +12,9 @@ name: opencode PR review + fix
 # Safety:
 #   * Same-repository, non-draft PRs by trusted authors only; fork PRs are
 #     skipped (no secrets/writable token).
-#   * Bot-authored PRs are reviewed through `workflow_dispatch` (GitHub holds
-#     the bot's `pull_request` runs for approval); human PRs use the event.
+#   * Bot-authored PRs are reviewed through `workflow_dispatch` (this event
+#     path skips both bot actors); human PRs use the event. The bot workflows
+#     open their PRs with the App token so `ci.yml` does run on them.
 #   * `.github/` and `.opencode-ci.json` are restored before any commit.
 #   * ruff + offline pytest run before fixes are committed or the PR is merged.
 #   * Set OPENCODE_PR_AUTOMERGE=false to stop at the review comment.
@@ -42,7 +43,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.pull_request.draft == false &&
        github.event.pull_request.head.repo.full_name == github.repository &&
-       github.actor != 'github-actions[bot]' &&
+       !contains(fromJSON('["github-actions[bot]","opencode-ci[bot]"]'), github.actor) &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 75

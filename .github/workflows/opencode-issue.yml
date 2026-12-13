@@ -16,8 +16,9 @@ name: opencode issue triage + fix
 #     acting on instructions inside it.
 #   * `.github/` and `.opencode-ci.json` are restored before any commit.
 #   * The repo's ruff + offline pytest checks run before a PR is opened.
-#   * GITHUB_TOKEN pushes do not trigger CI; set OPENCODE_CI_PR_TOKEN to make
-#     the generated PR run ci.yml. Nothing merges automatically.
+#   * the fix push uses an installation token from the opencode-ci App so the
+#     generated PR's `pull_request` runs are not held for approval; falls back
+#     to OPENCODE_CI_PR_TOKEN, then GITHUB_TOKEN. Nothing merges unattended.
 #
 # Auth: OIDC via the `production` environment credential
 # (client id sk_8bb5b7cb-f772-4b85-a24a-d114974e9084).
@@ -265,6 +266,18 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Mint push token
+        id: app_push
+        # Scoped to this repository only: the upstream token above is minted
+        # across OPENCODE_UPSTREAM_REPOS and must not be reused for the push.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.OPENCODE_CI_APP_ID }}
+          private-key: ${{ secrets.OPENCODE_CI_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Push fix, open pull request, and merge
         id: pr
         if: >-
@@ -273,7 +286,7 @@ jobs:
           steps.verdict.outputs.verdict == 'actionable' &&
           steps.changes.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ secrets.OPENCODE_CI_PR_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.OPENCODE_CI_PR_TOKEN || steps.app_push.outputs.token || secrets.GITHUB_TOKEN }}
           ISSUE: ${{ steps.ctx.outputs.issue }}
           TITLE: ${{ steps.issue.outputs.title }}
           MODEL: ${{ steps.run.outputs.model }}

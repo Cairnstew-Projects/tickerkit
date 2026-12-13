@@ -29,9 +29,29 @@ usage API before it starts.
   `OPENCODE_ISSUE_AUTOMERGE=false` or `OPENCODE_PR_AUTOMERGE=false` to
   disable them.
 
-Hardening and feature PRs are bot-authored, so those workflows dispatch
-`opencode-pr-review.yml` with the PR number; GitHub holds the bot's own
-`pull_request` runs for approval.
+### Bot pull requests
+
+The feature, harden, and issue workflows open their PRs with an installation
+token from the opencode-ci App (`vars.OPENCODE_CI_APP_ID` +
+`secrets.OPENCODE_CI_APP_PRIVATE_KEY`), falling back to
+`secrets.OPENCODE_CI_PR_TOKEN` and then `secrets.GITHUB_TOKEN`.
+
+That fallback order matters because of the repository's approval policy. A PR
+opened with `GITHUB_TOKEN` is attributed to `github-actions[bot]`, which has no
+write access, so GitHub holds every `pull_request` run for that PR behind
+"Approve and run". Nothing runs, and the held runs are finalized as `failure`
+the moment the PR is merged or closed — which is what the red X's on bot
+branches are. An App installation token carries `contents: write`, so `ci.yml`
+runs on the PR normally.
+
+Feature and harden PRs are still reviewed through `workflow_dispatch`; the
+`pull_request` path skips both bot actors, which also keeps the pr-review
+fix-push from re-triggering itself. Those dispatches run on `main`, so the
+approval policy does not apply to them.
+
+If the App is not installed or lacks the permission, the mint step fails
+softly, the run emits an "App token unavailable" warning, and the PR falls back
+to `GITHUB_TOKEN` — the old behaviour, with runs waiting for approval.
 
 ## Safety
 

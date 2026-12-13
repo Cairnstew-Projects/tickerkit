@@ -18,9 +18,11 @@ name: opencode harden
 #   * the repo's own checks run before a PR is opened;
 #   * the PR is opened for review; nothing merges automatically.
 #
-# GITHUB_TOKEN-authored pushes do not trigger other workflows. Set the optional
-# `OPENCODE_CI_PR_TOKEN` secret (contents + pull-requests write) if you want
-# ci.yml to run on the generated PR; the checks below already run before it.
+# GITHUB_TOKEN-authored pushes do not trigger other workflows. The generated
+# PR is opened with an installation token from the opencode-ci App so ci.yml
+# runs on it without waiting for approval; falls back to the optional
+# `OPENCODE_CI_PR_TOKEN` secret, then to GITHUB_TOKEN. The checks above already
+# run before the PR is opened.
 
 on:
   schedule:
@@ -231,13 +233,25 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Mint pull-request token
+        id: app
+        # See opencode-feature.yml: an App token keeps the generated PR's
+        # `pull_request` runs out of the approval queue.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.OPENCODE_CI_APP_ID }}
+          private-key: ${{ secrets.OPENCODE_CI_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Open pull request
         id: pr
         if: success() && env.HARDEN_MODE == 'apply' && steps.changes.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v8
         with:
-          # Falls back to the workflow token. A PAT makes ci.yml run on the PR.
-          token: ${{ secrets.OPENCODE_CI_PR_TOKEN || github.token }}
+          # Falls back to the workflow token, which GitHub holds for approval.
+          token: ${{ secrets.OPENCODE_CI_PR_TOKEN || steps.app.outputs.token || github.token }}
           base: ${{ github.event.repository.default_branch }}
           branch: opencode/harden-${{ github.run_id }}
           title: "opencode: harden and modularize"
