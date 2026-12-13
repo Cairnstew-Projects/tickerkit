@@ -363,6 +363,23 @@ def quality_block(snap: QualityCarrier, *, indent: str = "") -> str:
 # --------------------------------------------------------------------------- composites
 
 
+def _render_sections(
+    sections: tuple[str, ...],
+    builders: Mapping[str, Any],
+    titles: Mapping[str, str],
+    *,
+    indent: str,
+) -> str:
+    """Render named sections through their builders, rejecting unknown names."""
+    parts: list[str] = []
+    for name in sections:
+        build = builders.get(name)
+        if build is None:
+            raise ValueError(f"unknown section {name!r}; choose from {sorted(titles)}")
+        parts.append(f"{indent}--- {titles[name]} ---\n{build()}")
+    return "\n".join(parts)
+
+
 def render_report(
     snap: TickerSnapshot,
     *,
@@ -376,6 +393,12 @@ def render_report(
     ``sections`` selects which blocks appear, in the given order; an empty tuple renders
     only the summary.
     """
+    def provenance() -> str:
+        block = provenance_table(snap, indent=indent)
+        if provenance_top is None:
+            return block
+        return "\n".join(block.splitlines()[: provenance_top + 2])
+
     builders: dict[str, Any] = {
         "summary": lambda: summary_block(snap, indent=indent),
         "venues": lambda: venues_table(snap, indent=indent),
@@ -383,6 +406,7 @@ def render_report(
         "derivatives": lambda: derivatives_table(snap, indent=indent),
         "onchain": lambda: onchain_block(snap, indent=indent),
         "quality": lambda: quality_block(snap, indent=indent),
+        "provenance": provenance,
     }
     titles = {
         "summary": "SUMMARY",
@@ -393,19 +417,7 @@ def render_report(
         "quality": "DATA QUALITY",
         "provenance": "PROVENANCE",
     }
-    parts: list[str] = []
-    for name in sections:
-        if name == "provenance":
-            block = provenance_table(snap, indent=indent)
-            if provenance_top is not None:
-                lines = block.splitlines()
-                block = "\n".join(lines[: provenance_top + 2])
-        elif name in builders:
-            block = builders[name]()
-        else:
-            raise ValueError(f"unknown section {name!r}; choose from {sorted(titles)}")
-        parts.append(f"{indent}--- {titles[name]} ---\n{block}")
-    return "\n".join(parts)
+    return _render_sections(sections, builders, titles, indent=indent)
 
 
 def render_markdown(snap: TickerSnapshot, *, sections: tuple[str, ...] | None = None) -> str:
@@ -524,6 +536,7 @@ def render_history_report(
         "sources": lambda: history_sources_table(result, indent=indent),
         "consensus": lambda: history_consensus_table(result, indent=indent),
         "quality": lambda: quality_block(result, indent=indent),
+        "provenance": lambda: provenance_table(result, indent=indent),
     }
     titles = {
         "summary": "HISTORY",
@@ -532,16 +545,7 @@ def render_history_report(
         "quality": "DATA QUALITY",
         "provenance": "PROVENANCE",
     }
-    parts: list[str] = []
-    for name in sections:
-        if name == "provenance":
-            block = provenance_table(result, indent=indent)
-        elif name in builders:
-            block = builders[name]()
-        else:
-            raise ValueError(f"unknown section {name!r}; choose from {sorted(titles)}")
-        parts.append(f"{indent}--- {titles[name]} ---\n{block}")
-    return "\n".join(parts)
+    return _render_sections(sections, builders, titles, indent=indent)
 
 
 def render_history_markdown(

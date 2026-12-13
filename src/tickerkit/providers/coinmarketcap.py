@@ -26,7 +26,7 @@ from ..config import Config
 from ..models import Market, finite
 from ..normalise import parse_iso
 from ..resolve import ResolvedAsset, normalise_query
-from .base import Provider, provenance_for
+from .base import Provider, json_object, json_rows, provenance_for, url_with_params
 
 BASE_URL = "https://pro-api.coinmarketcap.com"
 
@@ -50,12 +50,10 @@ class CoinMarketCapProvider(Provider):
         return {"X-CMC_PRO_API_KEY": key, "Accept": "application/json"}
 
     async def _get(self, path: str, params: dict[str, Any]) -> tuple[dict[str, Any], str]:
-        from urllib.parse import urlencode
-
-        url = f"{BASE_URL}{path}?{urlencode(params)}"
+        url = url_with_params(BASE_URL, path, params)
         await self.ctx.throttle()
-        data = cast(dict[str, Any], await self.ctx.http.get_json(url, headers=self._headers))
-        return data, url
+        payload = await self.ctx.http.get_json(url, headers=self._headers)
+        return json_object(payload, provider=self.name), url
 
     async def _cmc_id_for(self, asset: ResolvedAsset) -> int | None:
         """Resolve the CMC numeric id, preferring an explicit symbol match."""
@@ -68,7 +66,7 @@ class CoinMarketCapProvider(Provider):
         data, _url = await self._get(
             "/v1/cryptocurrency/map", {"symbol": symbol, "limit": 5000, "start": 1}
         )
-        rows = cast(list[dict[str, Any]], data.get("data") or [])
+        rows = json_rows(data.get("data") or [], provider=self.name)
         matches = [r for r in rows if str(r.get("symbol") or "").upper() == symbol]
         if not matches:
             await self.ctx.remember(cache_key, None, 600.0)
@@ -89,7 +87,7 @@ class CoinMarketCapProvider(Provider):
         data, url = await self._get(
             "/v3/cryptocurrency/quotes/latest", {"id": str(cmc_id), "convert": convert}
         )
-        entries = cast(list[dict[str, Any]], data.get("data") or [])
+        entries = json_rows(data.get("data") or [], provider=self.name)
         if not entries:
             self.ctx.note_missing("market.cmc", f"CoinMarketCap returned no quote for id={cmc_id}")
             return None

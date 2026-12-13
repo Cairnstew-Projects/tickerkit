@@ -265,6 +265,41 @@ def test_rate_limit_reflects_keyless_vs_demo() -> None:
 
 
 @pytest.mark.asyncio
+async def test_empty_cached_market_rows_are_explained_not_indexed() -> None:
+    """An empty cached list is a miss, not an ``IndexError`` on ``rows[0]``."""
+    _config, http, ctx = _context()
+    await ctx.cache.set("coingecko:market:bitcoin:usd", [], 60.0)
+    provider = CoinGeckoProvider(ctx)
+
+    from tickerkit.resolve import ResolvedAsset
+
+    market = await provider.fetch_market(
+        ResolvedAsset(query="BTC", symbol="BTC", coingecko_id="bitcoin")
+    )
+
+    assert market is None
+    assert any("no row" in item.reason for item in ctx.missing)
+    await http.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_non_array_response_is_recorded_as_a_provider_error() -> None:
+    """A JSON object where a list was expected fails at the adapter boundary."""
+    respx.get(f"{DEMO_ROOT}/coins/markets").mock(
+        return_value=httpx.Response(200, json={"not": "a list"})
+    )
+    _config, http, ctx = _context()
+    provider = CoinGeckoProvider(ctx)
+
+    from tickerkit.errors import ProviderError
+
+    with pytest.raises(ProviderError, match="expected a JSON array"):
+        await provider.resolve("BTC")
+    await http.aclose()
+
+
+@pytest.mark.asyncio
 @respx.mock
 async def test_cache_prevents_a_second_market_request() -> None:
     """Repeated calls must not burn free-tier quota."""

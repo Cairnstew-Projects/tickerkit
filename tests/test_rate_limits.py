@@ -14,6 +14,7 @@ import respx
 
 from tickerkit import Config, RateLimitExceeded, TickerKit
 from tickerkit.capabilities import Capability
+from tickerkit.errors import ResponseTooLarge
 from tickerkit.http import MAX_RETRY_AFTER, HttpClient, parse_retry_after
 from tickerkit.models import ProviderError
 from tickerkit.providers.coingecko import CoinGeckoProvider
@@ -124,6 +125,21 @@ class TestThrottleIdentification:
         # not the 0.01s local backoff. Retrying on local backoff alone is the bug:
         # it turns one over-quota request into a burst that gets the IP blocked.
         assert elapsed >= 0.5, "retry fired without honouring the advertised delay"
+        await client.aclose()
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_oversized_response_is_rejected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A body over the limit must fail before it is fully decoded into memory."""
+        monkeypatch.setattr("tickerkit.http.MAX_RESPONSE_BYTES", 16)
+        respx.get(URL).mock(
+            return_value=httpx.Response(200, content=b'{"payload":"' + b"x" * 64 + b'"}')
+        )
+        client = _client()
+        with pytest.raises(ResponseTooLarge):
+            await client.get_json(URL)
         await client.aclose()
 
     @pytest.mark.asyncio

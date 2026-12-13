@@ -8,13 +8,16 @@ change.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
+from urllib.parse import urlencode
 
 from ..cache import Cache, CacheWithAge
 from ..capabilities import Capability
 from ..config import Config
+from ..errors import ProviderError as ProviderFailure
 from ..errors import RateLimitExceeded, UnsupportedCapability
 from ..models import (
     Ambiguity,
@@ -72,6 +75,47 @@ def classify_error(exc: BaseException) -> str:
     if any(marker in message for marker in _NO_DATA_MARKERS):
         return "no_data"
     return "error"
+
+
+def json_rows(payload: object, *, provider: str) -> list[dict[str, Any]]:
+    """Validate a provider's list-of-objects response at the adapter boundary.
+
+    A JSON object where an array was expected used to reach ``rows[0]`` or
+    ``row.get(...)`` and fail with an opaque ``AttributeError``/``KeyError`` much later
+    in parsing. Rejecting the shape here gives a single, explicit ``ProviderError`` that
+    the orchestrator records as this provider's failure.
+    """
+    if not isinstance(payload, list):
+        raise ProviderFailure(
+            provider,
+            f"expected a JSON array, got {type(payload).__name__}",
+        )
+    return [
+        cast("dict[str, Any]", item)
+        for item in cast("list[object]", payload)
+        if isinstance(item, dict)
+    ]
+
+
+def json_object(payload: object, *, provider: str) -> dict[str, Any]:
+    """Validate a provider's single-object response at the adapter boundary."""
+    if not isinstance(payload, dict):
+        raise ProviderFailure(
+            provider,
+            f"expected a JSON object, got {type(payload).__name__}",
+        )
+    return cast("dict[str, Any]", payload)
+
+
+def url_with_params(
+    base: str, path: str, params: Mapping[str, Any] | None = None
+) -> str:
+    """Join a base URL, path and query parameters, dropping ``None`` values."""
+    url = f"{base}{path}"
+    if not params:
+        return url
+    clean = {key: value for key, value in params.items() if value is not None}
+    return f"{url}?{urlencode(clean)}" if clean else url
 
 
 @dataclass(slots=True)
@@ -286,4 +330,12 @@ def provenance_for(
     )
 
 
-__all__ = ["Provider", "ProviderContext", "cache_fetched_at", "provenance_for"]
+__all__ = [
+    "Provider",
+    "ProviderContext",
+    "cache_fetched_at",
+    "json_object",
+    "json_rows",
+    "provenance_for",
+    "url_with_params",
+]

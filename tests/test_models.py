@@ -9,6 +9,7 @@ import pytest
 
 from tickerkit.capabilities import Capability
 from tickerkit.config import Config
+from tickerkit.errors import ConfigurationError
 from tickerkit.models import (
     SCHEMA_VERSION,
     Candle,
@@ -207,6 +208,32 @@ class TestConfig:
 
     def test_outlier_threshold(self) -> None:
         assert float(Config(outlier_pct=5.0).outlier_threshold()) == 0.05
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"quote_currency": ""},
+            {"rate_limit_rpm": 0},
+            {"max_concurrency": 0},
+            {"http_timeout": 0},
+            {"cache_max_entries": 0},
+            {"history_max_calls": 0},
+            {"min_venues_for_mad": 0},
+            {"max_retries": -1},
+            {"stale_seconds": -1},
+            {"outlier_pct": float("nan")},
+            {"http_timeout": float("inf")},
+            {"rate_limit_rpm": 10**1000},
+        ],
+    )
+    def test_rejects_values_that_break_downstream(self, overrides: dict[str, object]) -> None:
+        with pytest.raises(ConfigurationError):
+            Config(**overrides)
+
+    def test_from_env_rejects_a_zero_rate_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("TICKERKIT_RATE_LIMIT", "0")
+        with pytest.raises(ConfigurationError):
+            Config.from_env()
 
     def test_never_hardcodes_a_secret(self) -> None:
         """Config must not carry credentials unless they came from the environment."""

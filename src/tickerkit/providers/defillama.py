@@ -43,11 +43,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 from urllib.parse import quote as urlquote
-from urllib.parse import urlencode
 
 from ..capabilities import Capability
 from ..config import Config
-from ..errors import ProviderError
 from ..history import build_coverage, interval_seconds, normalise_candles
 from ..models import (
     ChainTVL,
@@ -61,7 +59,14 @@ from ..models import (
 )
 from ..normalise import epoch_s_to_utc
 from ..resolve import ResolvedAsset, normalise_query
-from .base import Provider, cache_fetched_at, provenance_for
+from .base import (
+    Provider,
+    cache_fetched_at,
+    json_object,
+    json_rows,
+    provenance_for,
+    url_with_params,
+)
 
 BASE_URL = "https://api.llama.fi"
 
@@ -108,9 +113,11 @@ class DefiLlamaProvider(Provider):
             "defillama:protocols", _PROTOCOLS_TTL
         )
         if hit:
-            return cast(list[dict[str, Any]], cached), True, cache_age
+            return json_rows(cached, provider=self.name), True, cache_age
         await self.ctx.throttle()
-        rows = _as_rows(await self.ctx.http.get_json(f"{BASE_URL}/protocols"))
+        rows = json_rows(
+            await self.ctx.http.get_json(f"{BASE_URL}/protocols"), provider=self.name
+        )
         await self.ctx.remember("defillama:protocols", rows, _PROTOCOLS_TTL)
         return rows, False, None
 
@@ -119,9 +126,11 @@ class DefiLlamaProvider(Provider):
     ) -> tuple[list[dict[str, Any]], bool, float | None]:
         cached, hit, cache_age = await self.ctx.cached("defillama:chains", _CHAINS_TTL)
         if hit:
-            return cast(list[dict[str, Any]], cached), True, cache_age
+            return json_rows(cached, provider=self.name), True, cache_age
         await self.ctx.throttle()
-        rows = _as_rows(await self.ctx.http.get_json(f"{BASE_URL}/v2/chains"))
+        rows = json_rows(
+            await self.ctx.http.get_json(f"{BASE_URL}/v2/chains"), provider=self.name
+        )
         await self.ctx.remember("defillama:chains", rows, _CHAINS_TTL)
         return rows, False, None
 
@@ -388,7 +397,7 @@ class DefiLlamaProvider(Provider):
         url = f"{BASE_URL}/protocol/{slug}"
         try:
             await self.ctx.throttle()
-            data = cast("dict[str, Any]", await self.ctx.http.get_json(url))
+            data = json_object(await self.ctx.http.get_json(url), provider=self.name)
         except Exception as exc:
             self.ctx.note_missing(
                 "onchain", f"DefiLlama /protocol/{slug} failed: {type(exc).__name__}"
@@ -543,10 +552,14 @@ class DefiLlamaProvider(Provider):
             params: dict[str, Any] = {"period": period, "span": span}
             if cursor is not None:
                 params["start"] = cursor
-            url = f"{COINS_BASE_URL}/chart/{urlquote(key, safe=':')}?{urlencode(params)}"
+            url = url_with_params(
+                COINS_BASE_URL, f"/chart/{urlquote(key, safe=':')}", params
+            )
 
             await self.ctx.throttle()
-            payload = cast("dict[str, Any]", await self.ctx.http.get_json(url))
+            payload = json_object(
+                await self.ctx.http.get_json(url), provider=self.name
+            )
             calls += 1
             entry = _llama_coin_entry(payload, key)
             if entry is None:
@@ -641,17 +654,6 @@ class _ProtocolResult:
     chains: tuple[ChainTVL, ...]
     #: The slug that actually resolved (may differ from the requested candidate).
     slug: str
-
-
-def _as_rows(payload: object) -> list[dict[str, Any]]:
-    """Coerce a DefiLlama list response, rejecting an unexpected shape loudly."""
-    if not isinstance(payload, list):
-        raise ProviderError(
-            "defillama",
-            f"expected a JSON array, got {type(payload).__name__}",
-        )
-    items = cast("list[object]", payload)
-    return [cast("dict[str, Any]", item) for item in items if isinstance(item, dict)]
 
 
 def _llama_coin_entry(payload: dict[str, Any], key: str) -> dict[str, Any] | None:

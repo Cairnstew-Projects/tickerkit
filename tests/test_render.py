@@ -242,6 +242,15 @@ class TestSections:
         assert NA in out
         assert "unresolved" in out
 
+    def test_snapshot_summary_handles_onchain_without_tvl(self) -> None:
+        snap = TickerSnapshot(
+            identity=Identity(symbol="X"),
+            market=Market(quote_currency="USD"),
+            onchain=OnchainData(defillama_slug="x", tvl=None),
+            data_quality=DataQuality(),
+        )
+        assert "tvl       unavailable (x)" in snap.summary()
+
     def test_venues_table_flags_outliers_and_staleness(self) -> None:
         out = venues_table(sample_snapshot())
         assert "kraken" in out and "rogue" in out

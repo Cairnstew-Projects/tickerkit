@@ -32,8 +32,9 @@ Only public, unauthenticated endpoints are used.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from typing import Any, cast
 
@@ -83,6 +84,24 @@ DEPTH_BANDS: tuple[float, ...] = (0.005, 0.01, 0.02)
 #: in EUR/GBP/BTC are filtered out before ranking (see ``_scan_exchange``): selecting one
 #: would mean reporting a foreign-currency number as the target quote.
 _QUOTE_PREFERENCE: tuple[str, ...] = ("USD", "USDT", "USDC", "DAI", "FDUSD")
+
+
+def _is_row(value: object, *, minimum: int = 6) -> bool:
+    """Whether an exchange row is a list/tuple with enough OHLCV columns.
+
+    ccxt's type hints promise the shape, but the payload is external input. Taking
+    ``object`` keeps the runtime guard explicit without claiming the declared type is
+    impossible.
+    """
+    if not isinstance(value, (list, tuple)):
+        return False
+    return len(cast("Sequence[object]", value)) >= minimum
+
+
+def _is_mapping(value: object) -> bool:
+    """Whether an external row is a JSON object."""
+    return isinstance(value, dict)
+
 
 #: Quote preference for perpetuals.
 #:
@@ -329,8 +348,10 @@ class CcxtProvider(Provider):
             except Exception:
                 continue
             probe_calls += 1
-            if rows and len(rows) >= 1:
-                oldest_by[candidate.symbol] = int(rows[0][0])
+            first = rows[0] if rows else None
+            if _is_row(first, minimum=1):
+                with contextlib.suppress(TypeError, ValueError, OverflowError):
+                    oldest_by[candidate.symbol] = int(cast("list[float]", first)[0])
         if not oldest_by:
             return best, probe_calls
         deepest = min(oldest_by, key=oldest_by.__getitem__)
@@ -511,6 +532,8 @@ class CcxtProvider(Provider):
         ))
         trades: list[Trade] = []
         for row in raw:
+            if not _is_mapping(row):
+                continue
             ts = epoch_ms_to_utc(row.get("timestamp"))
             price = finite(row.get("price"))
             amount = finite(row.get("amount"))
@@ -571,7 +594,7 @@ class CcxtProvider(Provider):
         candles: list[Candle] = []
         malformed = 0
         for row in raw:
-            if len(row) < 6:
+            if not _is_row(row):
                 malformed += 1
                 continue
             ts = epoch_ms_to_utc(row[0])
@@ -715,7 +738,14 @@ class CcxtProvider(Provider):
         if request.start is not None and raw:
             start = as_utc(request.start)
             tolerance = timedelta(seconds=interval * 2)
-            stamps = [int(row[0]) for row in raw if len(row) >= 6]
+            stamps: list[int] = []
+            for row in raw:
+                if not _is_row(row):
+                    continue
+                try:
+                    stamps.append(int(row[0]))
+                except (TypeError, ValueError, OverflowError):
+                    continue
             earliest = epoch_ms_to_utc(min(stamps)) if stamps else None
             newest = epoch_ms_to_utc(max(stamps)) if stamps else None
             end_dt = epoch_ms_to_utc(end_ms)
@@ -1082,9 +1112,14 @@ async def _paginate_ohlcv(
         newest: int | None = None
         added = False
         for row in page:
-            if len(row) < 6:
+            if not _is_row(row):
                 continue
-            timestamp = int(row[0])
+            try:
+                timestamp = int(row[0])
+            except (TypeError, ValueError, OverflowError):
+                # One malformed timestamp must not abort a multi-page walk; skip the
+                # row and keep paginating from the newest valid candle.
+                continue
             newest = timestamp if newest is None else max(newest, timestamp)
             if timestamp not in seen:
                 seen.add(timestamp)
@@ -1111,7 +1146,7 @@ def _candles_from_rows(raw: list[list[float]]) -> tuple[list[HistoryCandle], int
     out: list[HistoryCandle] = []
     dropped = 0
     for row in raw:
-        if len(row) < 6:
+        if not _is_row(row):
             dropped += 1
             continue
         ts = epoch_ms_to_utc(row[0])

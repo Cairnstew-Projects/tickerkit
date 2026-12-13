@@ -1087,7 +1087,9 @@ class TickerSnapshot:
             f"  derivs {len(self.derivatives)}"
         )
         if self.onchain is not None:
-            lines.append(f"  tvl       {self.onchain.tvl:,.0f} ({self.onchain.defillama_slug})")
+            tvl = self.onchain.tvl
+            rendered = f"{tvl:,.0f}" if tvl is not None else "unavailable"
+            lines.append(f"  tvl       {rendered} ({self.onchain.defillama_slug})")
         if self.data_quality.errors:
             lines.append(f"  errors    {len(self.data_quality.errors)} (tolerated)")
         return "\n".join(lines)

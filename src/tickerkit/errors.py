@@ -73,6 +73,14 @@ class ConfigurationError(TickerKitError):
     """Invalid configuration supplied by the caller."""
 
 
+class ResponseTooLarge(TickerKitError):
+    """An upstream response exceeded tickerkit's bounded-read limit."""
+
+    def __init__(self, source: str, message: str) -> None:
+        super().__init__(message)
+        self.source = source
+
+
 class StaleQueryError(TickerKitError):
     """A stored query is older than the caller's freshness bound."""
 
@@ -89,6 +97,7 @@ __all__ = [
     "ProviderError",
     "RateLimitExceeded",
     "ResolutionError",
+    "ResponseTooLarge",
     "StaleQueryError",
     "TickerKitError",
     "UnsupportedCapability",

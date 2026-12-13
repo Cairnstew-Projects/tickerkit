@@ -31,7 +31,6 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import Any, cast
-from urllib.parse import urlencode
 
 from ..capabilities import Capability
 from ..config import Config
@@ -50,7 +49,7 @@ from ..models import (
 )
 from ..normalise import epoch_ms_to_utc, first_link, link_tuple, parse_iso, strip_html
 from ..resolve import ResolvedAsset, normalise_query, pick_best_candidate
-from .base import Provider, cache_fetched_at, provenance_for
+from .base import Provider, cache_fetched_at, json_rows, provenance_for, url_with_params
 
 DEMO_ROOT = "https://api.coingecko.com/api/v3"
 PRO_ROOT = "https://pro-api.coingecko.com/api/v3"
@@ -100,12 +99,7 @@ class CoinGeckoProvider(Provider):
         return self._root
 
     def _url(self, path: str, params: dict[str, Any] | None = None) -> str:
-        url = f"{self._root}{path}"
-        if params:
-            clean = {k: v for k, v in params.items() if v is not None}
-            if clean:
-                url = f"{url}?{urlencode(clean)}"
-        return url
+        return url_with_params(self._root, path, params)
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> tuple[Any, str]:
         url = self._url(path, params)
@@ -162,10 +156,10 @@ class CoinGeckoProvider(Provider):
         cached, hit, cache_age = await self.ctx.cached(cache_key, self.ctx.config.cache_ttl)
         url = self._url(path, params)
         if hit:
-            rows = cast(list[dict[str, Any]], cached)
+            rows = json_rows(cached, provider=self.name)
         else:
             data, url = await self._get(path, params)
-            rows = cast(list[dict[str, Any]], data or [])
+            rows = json_rows(data, provider=self.name)
             await self.ctx.remember(cache_key, rows)
 
         best, alternatives = pick_best_candidate(rows)
@@ -309,19 +303,23 @@ class CoinGeckoProvider(Provider):
         served_from_cache = preloaded_hit or hit
         served_age = preloaded_age if preloaded_hit else (cache_age if hit else None)
         if preloaded_hit:
-            rows = cast(list[dict[str, Any]], preloaded)
+            rows = json_rows(preloaded, provider=self.name)
         elif hit:
-            rows = cast(list[dict[str, Any]], cached)
+            rows = json_rows(cached, provider=self.name)
         else:
             data, url = await self._get(path, params)
-            rows = cast(list[dict[str, Any]], data or [])
+            rows = json_rows(data, provider=self.name)
             await self.ctx.remember(cache_key, rows)
-            if not rows:
-                self.ctx.note_missing(
-                    "market",
-                    f"CoinGecko /coins/markets returned no row for id={coin_id}",
-                )
-                return None
+
+        if not rows:
+            # A cache hit may legitimately carry an empty list (the fresh path caches
+            # what it received), so the missing-row explanation must run on that path
+            # too instead of indexing ``rows[0]``.
+            self.ctx.note_missing(
+                "market",
+                f"CoinGecko /coins/markets returned no row for id={coin_id}",
+            )
+            return None
 
         row = rows[0]
         prov = provenance_for(

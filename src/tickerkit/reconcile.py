@@ -534,13 +534,6 @@ def apply_consensus(
             )
         )
 
-    quality = replace(
-        snapshot.data_quality,
-        discrepancies=tuple(discrepancies),
-        excluded_outliers=consensus.excluded,
-        stale_flags=stale_flags(venues, config, now),
-    )
-
     # Record the provenance of the number that ``market.price`` will actually return.
     # Without this, a consumer looking for "where did this price come from" finds only
     # the aggregator's entry even when the venue consensus won.

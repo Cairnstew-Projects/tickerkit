@@ -70,12 +70,15 @@ TICKERKIT_CMC_API_KEY
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
+
+from .errors import ConfigurationError
 
 #: Liquid, widely-covered spot venues used by default.
 DEFAULT_EXCHANGES: tuple[str, ...] = ("binance", "kraken", "coinbase")
@@ -87,6 +90,14 @@ DEFAULT_PERP_EXCHANGES: tuple[str, ...] = ("binance", "bybit", "okx")
 DEFAULT_FIAT_EQUIVALENT_STABLECOINS: frozenset[str] = frozenset({"USDT", "USDC", "DAI", "FDUSD"})
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
+
+
+def _is_finite_number(value: float | int) -> bool:
+    """Whether a numeric config value is finite, without overflowing on huge ints."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError):
+        return False
 
 
 def _env_str(name: str, default: str) -> str:
@@ -247,6 +258,52 @@ class Config:
 
     extra: Mapping[str, str] = MappingProxyType({})
     """Free-form provider-specific settings; primarily used by tests and embedders."""
+
+    def __post_init__(self) -> None:
+        """Reject values that would deadlock or divide by zero downstream.
+
+        These fields are usually set from the environment, so an invalid value must fail
+        at the configuration boundary with an actionable error instead of surfacing as a
+        ``ZeroDivisionError`` or a permanently blocked semaphore mid-fetch.
+        """
+        if not self.quote_currency.strip():
+            raise ConfigurationError("quote_currency must be a non-empty string")
+        positive = {
+            "http_timeout": self.http_timeout,
+            "rate_limit_rpm": self.rate_limit_rpm,
+            "max_concurrency": self.max_concurrency,
+            "cache_max_entries": self.cache_max_entries,
+            "cache_max_bytes": self.cache_max_bytes,
+            "orderbook_depth": self.orderbook_depth,
+            "trades_limit": self.trades_limit,
+            "ohlcv_limit": self.ohlcv_limit,
+            "history_max_calls": self.history_max_calls,
+            "min_venues_for_mad": self.min_venues_for_mad,
+            "outlier_mad_z": self.outlier_mad_z,
+        }
+        non_negative = {
+            "max_retries": self.max_retries,
+            "retry_base_delay": self.retry_base_delay,
+            "retry_max_delay": self.retry_max_delay,
+            "retry_max_after": self.retry_max_after,
+            "outlier_pct": self.outlier_pct,
+            "stale_seconds": self.stale_seconds,
+            "max_clock_skew_seconds": self.max_clock_skew_seconds,
+            "consensus_spread_warn_pct": self.consensus_spread_warn_pct,
+            "aggregator_check_pct": self.aggregator_check_pct,
+            "aggregator_stale_seconds": self.aggregator_stale_seconds,
+            "history_discrepancy_pct": self.history_discrepancy_pct,
+        }
+        for name, value in positive.items():
+            if not _is_finite_number(value) or value <= 0:
+                raise ConfigurationError(
+                    f"{name} must be finite and greater than 0 (got {value!r})"
+                )
+        for name, value in non_negative.items():
+            if not _is_finite_number(value) or value < 0:
+                raise ConfigurationError(
+                    f"{name} must be finite and not negative (got {value!r})"
+                )
 
     @classmethod
     def from_env(cls) -> Config:

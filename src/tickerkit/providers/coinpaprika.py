@@ -58,7 +58,13 @@ from ..models import (
 )
 from ..normalise import epoch_s_to_utc, first_link, link_tuple, parse_iso
 from ..resolve import ResolvedAsset, normalise_query
-from .base import Provider, cache_fetched_at, provenance_for
+from .base import (
+    Provider,
+    cache_fetched_at,
+    json_rows,
+    provenance_for,
+    url_with_params,
+)
 
 BASE_URL = "https://api.coinpaprika.com/v1"
 
@@ -109,13 +115,7 @@ class CoinPaprikaProvider(Provider):
         return SELF_LIMIT_RPM
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> tuple[Any, str]:
-        from urllib.parse import urlencode
-
-        url = f"{BASE_URL}{path}"
-        if params:
-            clean = {k: v for k, v in params.items() if v is not None}
-            if clean:
-                url = f"{url}?{urlencode(clean)}"
+        url = url_with_params(BASE_URL, path, params)
         await self.ctx.throttle()
         payload: Any = await self.ctx.http.get_json(url)
         return payload, url
@@ -133,13 +133,13 @@ class CoinPaprikaProvider(Provider):
         cache_key = f"coinpaprika:search:{symbol}"
         cached, hit, cache_age = await self.ctx.cached(cache_key, RESOLVE_TTL_SECONDS)
         if hit:
-            return cast("list[dict[str, Any]]", cached), True, cache_age
+            return json_rows(cached, provider=self.name), True, cache_age
 
         data, _url = await self._get(
             "/search/", {"q": symbol, "c": "currencies", "limit": 100, "modifier": "symbol_search"}
         )
         envelope = cast("dict[str, Any]", data) if isinstance(data, dict) else {}
-        rows = cast("list[dict[str, Any]]", envelope.get("currencies") or [])
+        rows = json_rows(envelope.get("currencies") or [], provider=self.name)
         matches = [
             r for r in rows if str(r.get("symbol") or "").upper() == symbol and r.get("id")
         ]
