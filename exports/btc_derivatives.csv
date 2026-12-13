@@ -1,0 +1,4 @@
+exchange,symbol,contract_type,funding_rate,funding_rate_pct,open_interest_quote,mark_price,index_price,basis,timestamp,source,fetched_at
+binance,BTC/USDT:USDT,swap,0.0001,0.01,7393412995.92355,76911.92751874,,,2026-10-30 19:50:59.001000+00:00,ccxt:binance:derivatives,2026-10-30 19:50:59.795419+00:00
+bybit,BTC/USDT:USDT,swap,,,,,,,2026-10-30 19:00:00+00:00,ccxt:bybit:derivatives,2026-10-30 19:50:59.239010+00:00
+okx,BTC/USDT:USDT,swap,0.0001,0.01,2667100722.329925,76901.1,,,2026-10-30 19:50:59.605000+00:00,ccxt:okx:derivatives,2026-10-30 19:50:59.731072+00:00
