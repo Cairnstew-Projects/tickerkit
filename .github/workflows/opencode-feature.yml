@@ -14,8 +14,9 @@ name: opencode feature
 #   * `plan` by default on manual dispatch, `apply` on the schedule;
 #   * `.github/`, `.opencode-ci.json`, and `prompts/` are restored;
 #   * ruff + offline pytest run before a PR is opened;
-#   * the PR is opened with an App installation token so its `pull_request`
-#     runs are not held for approval; falls back to GITHUB_TOKEN;
+#   * the PR is opened with a token that has `contents: write` (PAT, else App
+#     installation token, else GITHUB_TOKEN) so its `pull_request` runs are not
+#     held for approval;
 #   * the PR is for human review and never auto-merges.
 
 on:
@@ -190,9 +191,12 @@ jobs:
         # A GITHUB_TOKEN-authored PR is attributed to github-actions[bot], which
         # has no write access, so GitHub holds its `pull_request` runs for
         # approval and ci.yml never runs on the generated PR. An installation
-        # token from the opencode-ci App carries contents:write and is not held.
-        # Requesting the permissions explicitly makes the mint fail (rather than
-        # open a PR that cannot be pushed to) when the App is not installed.
+        # token carrying contents:write is not held. The opencode-ci-network App
+        # is provisioned with Issues only, so today this mint fails and the
+        # token falls back; granting it Contents + Pull requests (or setting
+        # OPENCODE_CI_PR_TOKEN) is what makes ci.yml run on bot PRs.
+        # Requesting the permissions explicitly makes the mint fail rather than
+        # hand back an issues-only token that cannot push the branch.
         continue-on-error: true
         uses: actions/create-github-app-token@v2
         with:
@@ -204,7 +208,7 @@ jobs:
       - name: Note token fallback
         if: steps.app.outputs.token == ''
         run: |
-          echo "::warning title=App token unavailable::OPENCODE_CI_APP_ID / OPENCODE_CI_APP_PRIVATE_KEY did not mint a token. Falling back to GITHUB_TOKEN, so the generated PR's workflow runs will wait for approval."
+          echo "::warning title=App token unavailable::No contents:write App token. Falling back to GITHUB_TOKEN, so the generated PR's workflow runs will wait for approval. Grant the App Contents + Pull requests, or set OPENCODE_CI_PR_TOKEN."
 
       - name: Open pull request
         id: pr
@@ -212,7 +216,7 @@ jobs:
         uses: peter-evans/create-pull-request@v8
         with:
           # The PR is dispatched to opencode-pr-review.yml below.
-          token: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.OPENCODE_CI_PR_TOKEN || steps.app.outputs.token || secrets.GITHUB_TOKEN }}
           base: ${{ github.event.repository.default_branch }}
           branch: opencode/feature-${{ github.run_id }}
           title: "feat: automated feature candidate"

@@ -31,27 +31,39 @@ usage API before it starts.
 
 ### Bot pull requests
 
-The feature, harden, and issue workflows open their PRs with an installation
-token from the opencode-ci App (`vars.OPENCODE_CI_APP_ID` +
-`secrets.OPENCODE_CI_APP_PRIVATE_KEY`), falling back to
-`secrets.OPENCODE_CI_PR_TOKEN` and then `secrets.GITHUB_TOKEN`.
+The feature, harden, and issue workflows open their PRs with, in order of
+preference: `secrets.OPENCODE_CI_PR_TOKEN`, an installation token from the
+opencode-ci App (`vars.OPENCODE_CI_APP_ID` +
+`secrets.OPENCODE_CI_APP_PRIVATE_KEY`), then `secrets.GITHUB_TOKEN`.
 
-That fallback order matters because of the repository's approval policy. A PR
-opened with `GITHUB_TOKEN` is attributed to `github-actions[bot]`, which has no
-write access, so GitHub holds every `pull_request` run for that PR behind
-"Approve and run". Nothing runs, and the held runs are finalized as `failure`
-the moment the PR is merged or closed — which is what the red X's on bot
-branches are. An App installation token carries `contents: write`, so `ci.yml`
-runs on the PR normally.
+That order matters because of the repository's approval policy. A PR opened
+with `GITHUB_TOKEN` is attributed to `github-actions[bot]`, which has no write
+access, so GitHub holds every `pull_request` run for that PR behind "Approve
+and run". Nothing runs, and the held runs are finalized as `failure` the moment
+the PR is merged or closed — which is what the red X's on bot branches are. A
+token with `contents: write` (a fine-grained PAT, or an App installation token)
+is not held, so `ci.yml` runs on the PR normally.
+
+The App as provisioned (`opencode-ci-network`, ID `6184380`) has **`Issues:
+Read and write` and `Metadata: Read` only** — `Contents` is deliberately not
+granted, because upstream filing does not need it. The mint step therefore
+requests `contents` and `pull-requests` explicitly, fails, and logs an "App
+token unavailable" warning, leaving the fallback in place. To make CI run on
+bot PRs, pick one:
+
+- grant the App `Contents: Read and write` plus `Pull requests: Read and write`
+  (widens a credential installed on every upstream repository), or
+- set `OPENCODE_CI_PR_TOKEN` to a fine-grained PAT scoped to this repository
+  with `Contents: Read and write` and `Pull requests: Read and write`.
 
 Feature and harden PRs are still reviewed through `workflow_dispatch`; the
 `pull_request` path skips both bot actors, which also keeps the pr-review
 fix-push from re-triggering itself. Those dispatches run on `main`, so the
 approval policy does not apply to them.
 
-If the App is not installed or lacks the permission, the mint step fails
-softly, the run emits an "App token unavailable" warning, and the PR falls back
-to `GITHUB_TOKEN` — the old behaviour, with runs waiting for approval.
+Legacy pushes from before this change still show as failed runs; the approval
+annotation ("This workflow run required approval but was not approved before it
+expired") is only visible on the run page, not in the API.
 
 ## Safety
 
