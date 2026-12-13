@@ -268,6 +268,12 @@ class Config:
         """
         if not self.quote_currency.strip():
             raise ConfigurationError("quote_currency must be a non-empty string")
+        # A negative TTL is meaningful (entries never expire), so only non-finite values
+        # are rejected: NaN/inf would make every cache entry immortal by accident.
+        if not _is_finite_number(self.cache_ttl):
+            raise ConfigurationError(
+                f"cache_ttl must be finite (got {self.cache_ttl!r})"
+            )
         positive = {
             "http_timeout": self.http_timeout,
             "rate_limit_rpm": self.rate_limit_rpm,

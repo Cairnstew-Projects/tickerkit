@@ -223,12 +223,18 @@ class TestConfig:
             {"stale_seconds": -1},
             {"outlier_pct": float("nan")},
             {"http_timeout": float("inf")},
+            {"cache_ttl": float("nan")},
+            {"cache_ttl": float("inf")},
             {"rate_limit_rpm": 10**1000},
         ],
     )
     def test_rejects_values_that_break_downstream(self, overrides: dict[str, object]) -> None:
         with pytest.raises(ConfigurationError):
             Config(**overrides)
+
+    def test_negative_cache_ttl_stays_supported(self) -> None:
+        """A negative TTL means "never expire"; only non-finite values are invalid."""
+        assert Config(cache_ttl=-1).cache_ttl == -1
 
     def test_from_env_rejects_a_zero_rate_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TICKERKIT_RATE_LIMIT", "0")
