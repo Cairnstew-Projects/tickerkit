@@ -224,7 +224,7 @@ jobs:
       - name: Publish upstream findings
         id: upstream
         if: steps.run.outputs.exit_code == '0'
-        uses: Cairnstew/opencode-ci/upstream@v0.6.0
+        uses: Cairnstew/opencode-ci/upstream@v0.7.2
         continue-on-error: true
         with:
           mode: file
