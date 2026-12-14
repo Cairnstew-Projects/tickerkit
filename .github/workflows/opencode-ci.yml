@@ -1,0 +1,113 @@
+name: opencode ci
+
+# One call applies every opencode-ci builtin and watcher. Customise through the
+# inputs below, or disable a feature here and add a local workflow to override
+# that single action.
+
+on:
+  issues:
+    types: [opened, reopened, labeled]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 19 * * *"
+    - cron: "13,43 * * * *"
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "Task to run"
+        type: choice
+        options: [issue-fix, triage, pr-review, review, implement, harden, docs, failures, ci-review, fix-ci, upstream-watch, gate]
+        default: gate
+      mode:
+        description: "Task mode (plan/apply/review/fix)"
+        type: choice
+        options: [plan, apply, review, fix]
+        default: plan
+      scope:
+        description: "Focus area (blank = whole project)"
+        type: string
+        default: ""
+      issue-number:
+        description: "Issue number (issue-fix / triage)"
+        type: string
+        default: ""
+      pr-number:
+        description: "PR number (pr-review)"
+        type: string
+        default: ""
+      pr-base:
+        description: "Base ref for review diffs"
+        type: string
+        default: main
+      run-id:
+        description: "Failed run id (fix-ci)"
+        type: string
+        default: ""
+      upstream:
+        description: "Upstream outcome (issue-fix)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+  id-token: write
+
+concurrency:
+  group: opencode-ci-${{ github.event_name }}-${{ github.event.issue.number || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  opencode:
+    uses: Cairnstew/opencode-ci/.github/workflows/opencode-defaults.yml@main
+    secrets: inherit
+    with:
+      daily-cron: "23 19 * * *"
+      watch-cron: "13,43 * * * *"
+      enable-implement: true
+      enable-sweep: false
+      enable-gate-on-push: true
+      implement-template: "feature"
+      oidc-client-id: "sk_8bb5b7cb-f772-4b85-a24a-d114974e9084"
+      pr-oidc-client-id: "sk_8207a89a-dfe0-4801-87e1-4294a902f42b"
+      pr-environment: "pr-review"
+      setup-python: ""
+      setup-uv: true
+      setup: |
+        uv sync --locked --group dev
+      checks: |
+        uv run ruff check src/ tests/ examples/ tools/
+        uv run ruff format --check src/ tests/ examples/ tools/
+        uv run python -m pytest -m "not live"
+      add-paths: |
+        src
+        tests
+        examples
+        tools
+        notebook
+        pyproject.toml
+        uv.lock
+        flake.nix
+        flake.lock
+        README.md
+        .gitignore
+      context: |
+        README.md
+        AGENTS.md
+        pyproject.toml
+      harden-anchor: "2026-12-11"
+      docs-cadence: weekly
+      docs-day: Tuesday
+      task: ${{ inputs.task }}
+      mode: ${{ inputs.mode }}
+      scope: ${{ inputs.scope }}
+      issue-number: ${{ inputs.issue-number }}
+      pr-number: ${{ inputs.pr-number }}
+      pr-base: ${{ inputs.pr-base }}
+      run-id: ${{ inputs.run-id }}
+      upstream: ${{ inputs.upstream }}

@@ -27,7 +27,7 @@
     "sensitive": "propose",
     "fixUpstream": false,
     "poll": {
-      "workflow": "opencode-issue.yml",
+      "workflow": "opencode-ci.yml",
       "ref": "",
       "mode": "fix",
       "maxLinks": 50

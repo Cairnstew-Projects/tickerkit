@@ -10,15 +10,39 @@ usage API before it starts.
 |---|---|---|
 | `ci.yml` | push, pull request | ruff, offline pytest, wheel + sdist |
 | `publish.yml` | `v*` tag | version check and PyPI Trusted Publishing |
-| `opencode-harden.yml` | every other UTC day, manual | `harden` + `verify`; scheduled runs open a PR for review (manual defaults to plan) |
-| `opencode-issue.yml` | issue opened/reopened, `opencode-fix` label, manual | triage; in fix mode, actionable fixes are merged and closed and invalid issues are closed |
-| `opencode-pr-review.yml` | same-repo PR opened/synchronized/reopened/ready for review | `pr-review-fix`; fixes blockers, runs checks, merges when approved |
+| `opencode-ci.yml` | issues, PRs, push, daily + watcher schedules, manual | one call to `opencode-defaults.yml` applying every builtin and watcher |
+| `upstream-setup.yml` | manual | upstream labels, diagnostics, and watcher dispatch |
+
+`opencode-ci.yml` calls
+[`Cairnstew/opencode-ci/.github/workflows/opencode-defaults.yml@main`](https://github.com/Cairnstew/opencode-ci/blob/main/docs/defaults.md)
+once; the action steps live in opencode-ci. Its caller sets `setup`, `checks`,
+`add-paths`, OIDC ids, and the spread schedule, so this repository has no
+per-action workflow files.
+
+| Builtin | Trigger | Result |
+|---|---|---|
+| issue fix/triage | issue opened/reopened, `opencode-fix` label, manual | triage; in fix mode, actionable fixes are merged and closed and invalid issues are closed |
+| PR review | same-repo PR opened/synchronized/reopened/ready for review, or manual | `pr-review-fix`; fixes blockers, runs checks, merges when approved |
+| implement (`feature`) | daily schedule (or manual) | recommends and implements one small feature PR using `prompts/feature.md` |
+| harden + verify | daily schedule on the anchored every-other-day cadence (or manual) | scheduled runs open a PR for review (manual defaults to plan) |
+| docs | daily schedule on Tuesdays UTC (or manual) | documentation drift PR |
+| failure sweep + `ci-review` | daily schedule | reads failed runs and files/updates issues; budget-gated read-only review |
+| upstream watcher | watcher schedule (every 30 min) or manual | polls filed upstream issues and restarts paused issue work |
+| gate | push to `main`, manual | budget check only, no model spend |
+| manual tasks | dispatch only | `triage`, `review`, `fix-ci` |
+
+Schedules (UTC): daily `23 19 * * *`, watcher `13,43 * * * *`, docs day
+Tuesday, harden anchor `2026-12-11`. The slots are spread against the other
+opencode-ci repositories so scheduled runs do not overlap. `sweep` stays
+disabled here (`enable-sweep: false`); only the control repository holds the App
+token needed for upstream sweep.
 
 ## Configuration
 
 - Auth: GitHub OIDC with the `production` environment for scheduled/issue
-  runs and a Pull Requests-scoped credential for PR review. PR review falls
-  back to `OPENCODE_API_KEY` only if the PR credential is unavailable.
+  runs and a PR-review environment (`pr-review`) with its own credential for
+  PR review. The client ids in the caller are OAuth identifiers, not secrets.
+  The credentials are exchanged by the action's OIDC step.
 - Budget: `.opencode-ci.json` sets a 3pp daily soft cap, 5pp hard cap, and a
   3pp single-run warning. The ledger is cached between runs.
 - Models: the built-in chain starts with `opencode-go/deepseek-v4.1-flash`,
@@ -31,8 +55,8 @@ usage API before it starts.
 
 ### Bot pull requests
 
-The feature, harden, and issue workflows open their PRs with, in order of
-preference: `secrets.OPENCODE_CI_PR_TOKEN`, an installation token from the
+The feature (implement), harden, and issue builtins open their PRs with, in
+order of preference: `secrets.OPENCODE_CI_PR_TOKEN`, an installation token from the
 opencode-ci App (`vars.OPENCODE_CI_APP_ID` +
 `secrets.OPENCODE_CI_APP_PRIVATE_KEY`), then `secrets.GITHUB_TOKEN`.
 
@@ -62,7 +86,8 @@ PAT scoped to this repository with `Contents: Read and write` and `Pull
 requests: Read and write` — it is preferred over the App token in the fallback
 order.
 
-Feature and harden PRs are still reviewed through `workflow_dispatch`; the
+Feature and harden PRs are still reviewed through `workflow_dispatch` (the
+defaults builtins dispatch `opencode-ci.yml` with `task=pr-review`); the
 `pull_request` path skips both bot actors, which also keeps the pr-review
 fix-push from re-triggering itself. Those dispatches run on `main`, so the
 approval policy does not apply to them.
@@ -75,5 +100,5 @@ expired") is only visible on the run page, not in the API.
 
 Automatic PR and issue runs are limited to same-repository, non-draft work
 by trusted authors. `.github/` and `.opencode-ci.json` are restored before any
-automated commit, and the repository's own ruff + pytest checks run before a
-PR is merged.
+automated commit, and the repository's own checks configured in the caller
+(ruff check/format and offline pytest) run before a PR is merged.
