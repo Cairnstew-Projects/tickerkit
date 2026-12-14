@@ -18,6 +18,7 @@ from tickerkit.models import (
     Market,
     MissingField,
     OHLCVSeries,
+    OnchainData,
     OrderBook,
     Provenance,
     TickerSnapshot,
@@ -294,6 +295,22 @@ class TestDataQualityStatus:
         assert payload["ok"] is True
         assert payload["usable"] is True
         assert payload["status"] == "ok"
+
+
+class TestSummary:
+    def test_summary_tolerates_an_onchain_record_without_tvl(self) -> None:
+        """A matched protocol with no TVL must not crash the default CLI digest."""
+        snap = TickerSnapshot(
+            identity=Identity(symbol="ABC"),
+            market=Market(quote_currency="USD", consensus_price=1.0),
+            data_quality=DataQuality(),
+            onchain=OnchainData(defillama_slug="abc", tvl=None),
+        )
+
+        out = snap.summary()
+
+        assert "ABC" in out
+        assert "tvl" not in out
 
 
 class TestSchemaIsFrozen:
