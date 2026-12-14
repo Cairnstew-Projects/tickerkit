@@ -411,6 +411,13 @@ How sources combine:
 - A venue's best-quoted pair is not necessarily its deepest: Binance now lists a spot
   `BTC/USD` pair with a far shorter history than `BTC/USDT`, so tickerkit probes the
   candidates and picks the one whose history goes back furthest.
+- Point-in-time **asset metadata** (`asset_metadata`) carries the window-end
+  `market_cap` and its `market_cap_series` from CoinGecko's `market_chart/range`
+  `market_caps` array, with `as_of` set to the last observation. Historical FDV/supply
+  are not available from the free history providers, so they stay `None` with a
+  `data_quality.missing` explanation; the live snapshot is never attached to an `as_of`
+  result. `venue_coverage` gives the per-source sample count, span, completeness and
+  consensus membership.
 
 `start` is what buys depth: without it a provider returns only its most recent page(s)
 (capped by `limit`). `start`/`end` accept a `datetime`, an ISO-8601 string, or an epoch
@@ -536,6 +543,10 @@ HistoryResult
 ├── consensus     (optional) timeframe, quote_currency, method, inputs,
 │                 candles[ConsensusCandle{timestamp, o/h/l/c/volume, sources, n, spread_pct}],
 │                 deviations_pct, coverage
+├── asset_metadata  (optional) quote_currency, as_of, market_cap, fdv,
+│                 market_cap_series[MarketCapPoint{timestamp, market_cap}], provenance
+├── venue_coverage[] source, kind, candles, first, last, complete, truncated,
+│                 in_consensus, deviation_pct
 └── data_quality  (same block as a snapshot)
 
 HistoryCandle    timestamp, close, open?, high?, low?, volume?

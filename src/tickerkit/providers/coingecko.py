@@ -29,7 +29,7 @@ Facts this adapter depends on, all taken from the pages above:
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, cast
 from urllib.parse import urlencode
 
@@ -38,12 +38,14 @@ from ..config import Config
 from ..errors import ProviderError
 from ..history import build_coverage, interval_seconds, normalise_candles
 from ..models import (
+    HistoryAssetMetadata,
     HistoryCandle,
     HistoryRequest,
     HistorySeries,
     Identity,
     IdentityLinks,
     Market,
+    MarketCapPoint,
     as_utc,
     finite,
     utcnow,
@@ -78,6 +80,10 @@ class CoinGeckoProvider(Provider):
         super().__init__(context)
         self._root = PRO_ROOT if self.ctx.config.coingecko_pro_api_key else DEMO_ROOT
         self._headers = self._auth_headers(self.ctx.config)
+        # One provider instance serves both fetch_history and fetch_history_metadata for
+        # the same request, so reuse the market_chart/range payload instead of spending a
+        # second upstream call.
+        self._history_payloads: dict[tuple[str, str, int, int], tuple[dict[str, Any], str]] = {}
 
     @staticmethod
     def _auth_headers(config: Config) -> dict[str, str]:
@@ -367,22 +373,9 @@ class CoinGeckoProvider(Provider):
 
     # -- deep history -----------------------------------------------------------------
 
-    async def fetch_history(
-        self, asset: ResolvedAsset, request: HistoryRequest
-    ) -> tuple[HistorySeries, ...]:
-        """Close-only history from ``/coins/{id}/market_chart/range``.
-
-        CoinGecko publishes a single price per interval, not OHLC bars, so this adapter
-        returns ``kind="price"`` and never invents the open/high/low. It is a cross-check
-        source, not a consensus input.
-
-        Keyless and Demo plans are hard-limited to the **past 365 days** (error 10012);
-        a request reaching further back is clamped and reported as truncated rather than
-        failing, so the exchange series still reconcile against what is available.
-        """
-        coin_id = asset.coingecko_id
-        if not coin_id:
-            return ()
+    def _history_window(
+        self, request: HistoryRequest
+    ) -> tuple[datetime, datetime, bool, str | None] | None:
         interval = interval_seconds(request.timeframe)
         now = utcnow()
         end = as_utc(request.end) if request.end is not None else now
@@ -413,16 +406,57 @@ class CoinGeckoProvider(Provider):
                 f"CoinGecko public API cannot serve {start.date()} .. {end.date()}: "
                 "older than the past 365 days (a Pro key lifts this)",
             )
-            return ()
+            return None
+        return start, end, truncated, note
 
-        path = f"/coins/{coin_id}/market_chart/range"
-        params = {
-            "vs_currency": self.ctx.config.quote_currency.lower(),
-            "from": int(start.timestamp()),
-            "to": int(end.timestamp()),
-        }
-        payload, url = await self._get(path, params)
-        data = cast("dict[str, Any]", payload)
+    async def _market_chart(
+        self, coin_id: str, request: HistoryRequest
+    ) -> tuple[dict[str, Any], str, bool, str | None] | None:
+        window = self._history_window(request)
+        if window is None:
+            return None
+        start, end, truncated, note = window
+        key = (
+            coin_id,
+            self.ctx.config.quote_currency,
+            int(start.timestamp()),
+            int(end.timestamp()),
+        )
+        memo = self._history_payloads.get(key)
+        if memo is None:
+            path = f"/coins/{coin_id}/market_chart/range"
+            params = {
+                "vs_currency": self.ctx.config.quote_currency.lower(),
+                "from": int(start.timestamp()),
+                "to": int(end.timestamp()),
+            }
+            payload, url = await self._get(path, params)
+            data = cast("dict[str, Any]", payload)
+            memo = (data, url)
+            self._history_payloads[key] = memo
+        data, url = memo
+        return data, url, truncated, note
+
+    async def fetch_history(
+        self, asset: ResolvedAsset, request: HistoryRequest
+    ) -> tuple[HistorySeries, ...]:
+        """Close-only history from ``/coins/{id}/market_chart/range``.
+
+        CoinGecko publishes a single price per interval, not OHLC bars, so this adapter
+        returns ``kind="price"`` and never invents the open/high/low. It is a cross-check
+        source, not a consensus input.
+
+        Keyless and Demo plans are hard-limited to the **past 365 days** (error 10012);
+        a request reaching further back is clamped and reported as truncated rather than
+        failing, so the exchange series still reconcile against what is available.
+        """
+        coin_id = asset.coingecko_id
+        if not coin_id:
+            return ()
+        chart = await self._market_chart(coin_id, request)
+        if chart is None:
+            return ()
+        data, url, truncated, note = chart
         prices = cast("list[Any]", data.get("prices") or [])
 
         candles: list[HistoryCandle] = []
@@ -441,6 +475,7 @@ class CoinGeckoProvider(Provider):
             candles.append(HistoryCandle(timestamp=timestamp, close=price))
 
         ordered = normalise_candles(candles, request, align=True)
+        path = f"/coins/{coin_id}/market_chart/range"
         prov = provenance_for(
             source=f"coingecko:{path}",
             capability=Capability.HISTORY,
@@ -465,6 +500,63 @@ class CoinGeckoProvider(Provider):
                 ),
                 provenance=prov,
             ),
+        )
+
+    async def fetch_history_metadata(
+        self, asset: ResolvedAsset, request: HistoryRequest
+    ) -> HistoryAssetMetadata | None:
+        """Point-in-time market capitalisation from the same ``market_chart/range`` call.
+
+        The response's ``market_caps`` array is sampled over the requested window, so it
+        is safe for historical ``as_of`` screening. FDV and supply history are not
+        exposed by this endpoint and stay ``None`` rather than borrowing the live
+        snapshot.
+        """
+        coin_id = asset.coingecko_id
+        if not coin_id:
+            return None
+        chart = await self._market_chart(coin_id, request)
+        if chart is None:
+            return None
+        data, url, _truncated, _note = chart
+        caps = cast("list[Any]", data.get("market_caps") or [])
+
+        cap_candles: list[HistoryCandle] = []
+        for entry in caps:
+            if not isinstance(entry, (list, tuple)):
+                continue
+            pair = cast("tuple[Any, ...]", entry)
+            if len(pair) < 2:
+                continue
+            timestamp = epoch_ms_to_utc(pair[0])
+            cap = finite(pair[1])
+            if timestamp is None or cap is None or cap <= 0:
+                continue
+            cap_candles.append(HistoryCandle(timestamp=timestamp, close=cap))
+
+        ordered_caps = normalise_candles(cap_candles, request, align=True)
+        points = tuple(
+            MarketCapPoint(timestamp=c.timestamp, market_cap=c.close) for c in ordered_caps
+        )
+        path = f"/coins/{coin_id}/market_chart/range"
+        prov = provenance_for(
+            source=f"coingecko:{path}",
+            capability=Capability.HISTORY,
+            url=url,
+            notes=(
+                f"timeframe={request.timeframe}",
+                "historical market_caps from market_chart/range",
+            ),
+        )
+        self.ctx.record(f"history:coingecko:metadata:{request.timeframe}", prov)
+        last = points[-1] if points else None
+        return HistoryAssetMetadata(
+            quote_currency=self.ctx.config.quote_currency,
+            as_of=last.timestamp if last is not None else None,
+            market_cap=last.market_cap if last is not None else None,
+            fdv=None,
+            market_cap_series=points,
+            provenance=prov,
         )
 
 

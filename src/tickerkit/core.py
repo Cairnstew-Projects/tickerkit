@@ -23,10 +23,12 @@ from .models import (
     DataQuality,
     DerivativesData,
     Discrepancy,
+    HistoryAssetMetadata,
     HistoryCoverage,
     HistoryRequest,
     HistoryResult,
     HistorySeries,
+    HistoryVenueCoverage,
     Identity,
     Market,
     MissingField,
@@ -443,6 +445,38 @@ class TickerKit:
                 contributed.add(name)
                 series.extend(provider_series)
 
+        metadata: HistoryAssetMetadata | None = None
+        for name in providers:
+            if name not in contributed:
+                continue
+            context = contexts[name]
+            try:
+                candidate = await providers[name].fetch_history_metadata(asset, request)
+            except Exception as exc:
+                context.note_error(name, Capability.HISTORY, exc)
+                continue
+            if candidate is None:
+                continue
+            if metadata is None:
+                metadata = candidate
+            else:
+                # Prefer a block that actually carries a market cap, while filling any
+                # field the earlier block left absent.
+                base = (
+                    candidate
+                    if metadata.market_cap is None and candidate.market_cap is not None
+                    else metadata
+                )
+                fill = candidate if base is metadata else metadata
+                metadata = replace(
+                    base,
+                    as_of=base.as_of if base.as_of is not None else fill.as_of,
+                    market_cap=base.market_cap if base.market_cap is not None else fill.market_cap,
+                    fdv=base.fdv if base.fdv is not None else fill.fdv,
+                    market_cap_series=base.market_cap_series or fill.market_cap_series,
+                    provenance=base.provenance if base.provenance is not None else fill.provenance,
+                )
+
         try:
             return self._build_history_result(
                 config=config,
@@ -455,6 +489,7 @@ class TickerKit:
                 resolution_quality=resolution_quality,
                 skipped=skipped,
                 generated_at=utcnow(),
+                asset_metadata=metadata,
             )
         finally:
             await _aclose_providers(providers.values())
@@ -472,6 +507,7 @@ class TickerKit:
         resolution_quality: DataQuality,
         skipped: list[SkippedProvider],
         generated_at: datetime,
+        asset_metadata: HistoryAssetMetadata | None = None,
     ) -> HistoryResult:
         all_provenance = dict(resolution_quality.provenance)
         all_errors: list[ProviderError] = list(resolution_quality.errors)
@@ -538,6 +574,55 @@ class TickerKit:
                     _missing("history.coverage", _coverage_reason(consensus.coverage))
                 )
 
+        if asset_metadata is None:
+            asset_metadata = HistoryAssetMetadata(quote_currency=config.quote_currency)
+        if asset_metadata.market_cap is None:
+            all_missing.append(
+                _missing(
+                    "history.market_cap",
+                    "no history provider returned point-in-time market cap for this "
+                    "window; today's snapshot is not attached to a historical as_of",
+                )
+            )
+        if asset_metadata.fdv is None:
+            all_missing.append(
+                _missing(
+                    "history.fdv",
+                    "free history providers do not expose point-in-time FDV; left None "
+                    "rather than leaking today's snapshot into an as_of result",
+                )
+            )
+
+        consensus_inputs: set[str] = (
+            set(consensus.inputs) if consensus is not None else set()
+        )
+        venue_coverage = tuple(
+            HistoryVenueCoverage(
+                source=item.source,
+                kind=item.kind,
+                candles=len(item.candles),
+                first=(
+                    item.coverage.first
+                    if item.coverage is not None and item.coverage.first is not None
+                    else (item.candles[0].timestamp if item.candles else None)
+                ),
+                last=(
+                    item.coverage.last
+                    if item.coverage is not None and item.coverage.last is not None
+                    else (item.candles[-1].timestamp if item.candles else None)
+                ),
+                complete=item.coverage.complete if item.coverage is not None else False,
+                truncated=item.coverage.truncated if item.coverage is not None else False,
+                in_consensus=item.source in consensus_inputs,
+                deviation_pct=(
+                    consensus.deviations_pct.get(item.source)
+                    if consensus is not None
+                    else None
+                ),
+            )
+            for item in series
+        )
+
         identity = Identity(
             symbol=asset.symbol,
             name=asset.name,
@@ -563,6 +648,8 @@ class TickerKit:
             data_quality=quality,
             series=series,
             consensus=consensus,
+            asset_metadata=asset_metadata,
+            venue_coverage=venue_coverage,
             generated_at=generated_at,
             query=query,
         )
