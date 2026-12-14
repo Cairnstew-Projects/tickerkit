@@ -475,10 +475,24 @@ def history_summary_block(result: HistoryResult, *, indent: str = "") -> str:
         lines.append(f"coverage     {coverage_text(consensus.coverage)}")
     else:
         lines.append("consensus    -  (no OHLCV source answered)")
+    metadata = result.asset_metadata
+    if metadata is not None:
+        cap = fmt_compact(metadata.market_cap)
+        fdv = fmt_compact(metadata.fdv)
+        when = fmt_time(metadata.as_of) if metadata.as_of is not None else NA
+        lines.append(f"market cap   {cap}  fdv {fdv}  as of {when}")
     lines.append(
         f"series       {plural(len(result.series), 'source')}:"
         f" {len(result.ohlcv_series)} ohlcv, {len(result.reference_series)} price"
     )
+    if result.venue_coverage:
+        lines.append(
+            f"venues       {len(result.venue_coverage)} source(s): "
+            + ", ".join(
+                f"{v.source}={v.candles}" + ("*" if v.in_consensus else "")
+                for v in result.venue_coverage
+            )
+        )
     errors = len(result.data_quality.errors)
     lines.append(f"quality      {'no errors' if errors == 0 else plural(errors, 'error')}")
     return "\n".join(indent + line for line in lines)
@@ -612,6 +626,12 @@ def history_flat_metrics(result: HistoryResult) -> dict[str, Any]:
         "coverage_truncated": coverage.truncated if coverage else None,
         "coverage_missing": coverage.missing if coverage else None,
         "sources": ",".join(s.source for s in result.series),
+        "venue_coverage": ",".join(
+            f"{v.source}:{v.candles}" for v in result.venue_coverage
+        ),
+        "market_cap": result.market_cap,
+        "fdv": result.fdv,
+        "market_cap_as_of": result.asset_metadata.as_of if result.asset_metadata else None,
         "error_count": len(result.data_quality.errors),
         "missing_count": len(result.data_quality.missing),
         "discrepancy_count": len(result.data_quality.discrepancies),

@@ -20,6 +20,7 @@ from ..models import (
     Ambiguity,
     DerivativesData,
     Discrepancy,
+    HistoryAssetMetadata,
     HistoryRequest,
     HistorySeries,
     Identity,
@@ -243,6 +244,17 @@ class Provider:
         ``tickerkit.history.build_coverage`` so truncation is never silent.
         """
         return ()
+
+    async def fetch_history_metadata(
+        self, asset: ResolvedAsset, request: HistoryRequest
+    ) -> HistoryAssetMetadata | None:
+        """Point-in-time asset metadata (e.g. market cap) for the same history window.
+
+        Implementations must derive values from the requested window only; a live
+        snapshot is today's data and must never be attached to a historical ``as_of``
+        result. Missing values stay ``None`` and are explained by the orchestrator.
+        """
+        return None
 
     async def fetch_derivatives(self, asset: ResolvedAsset) -> tuple[DerivativesData, ...]:
         return ()

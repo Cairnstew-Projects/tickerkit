@@ -18,7 +18,14 @@ from tickerkit.capabilities import Capability
 from tickerkit.config import Config
 from tickerkit.history import build_coverage
 from tickerkit.http import HttpClient
-from tickerkit.models import HistoryCandle, HistoryRequest, HistorySeries
+from tickerkit.models import (
+    HistoryAssetMetadata,
+    HistoryCandle,
+    HistoryRequest,
+    HistoryResult,
+    HistorySeries,
+    MarketCapPoint,
+)
 from tickerkit.providers.base import Provider, ProviderContext, provenance_for
 from tickerkit.providers.ccxt_provider import (
     _candles_from_rows,
@@ -105,6 +112,69 @@ class TestCoinGeckoHistory:
         assert coverage.note is not None and "365 days" in coverage.note
         # The clamp is real: the outgoing `from` is not the requested 2017 start.
         assert "from=1483228800" not in str(route.calls[0].request.url)
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_history_metadata_exposes_point_in_time_market_cap(self) -> None:
+        route = respx.get(f"{PRO_ROOT}/coins/bitcoin/market_chart/range").mock(
+            return_value=httpx.Response(
+                200, json=load_fixture("coingecko_market_chart_range.json")
+            )
+        )
+        _config, http, ctx = _context(
+            Config(cache_enabled=False, max_retries=0, coingecko_pro_api_key="k")
+        )
+        provider = CoinGeckoProvider(ctx)
+        asset = ResolvedAsset(query="BTC", symbol="BTC", coingecko_id="bitcoin")
+        request = _request(
+            start=datetime(2024, 1, 1, tzinfo=UTC),
+            end=datetime(2024, 1, 5, tzinfo=UTC),
+        )
+
+        series = await provider.fetch_history(asset, request)
+        metadata = await provider.fetch_history_metadata(asset, request)
+
+        assert len(series) == 1
+        assert metadata is not None
+        assert metadata.market_cap == 870_000_000_000.0
+        assert metadata.as_of == datetime(2024, 1, 5, tzinfo=UTC)
+        assert [p.market_cap for p in metadata.market_cap_series] == [
+            820e9,
+            840e9,
+            830e9,
+            860e9,
+            870e9,
+        ]
+        assert metadata.fdv is None
+        assert metadata.provenance is not None
+        assert metadata.provenance.capability is Capability.HISTORY
+        # Metadata reuses the price response instead of spending a second upstream call.
+        assert route.call_count == 1
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_history_metadata_left_none_when_market_caps_absent(self) -> None:
+        respx.get(f"{PRO_ROOT}/coins/bitcoin/market_chart/range").mock(
+            return_value=httpx.Response(200, json={"prices": [[START_MS, 42000.0]]})
+        )
+        _config, http, ctx = _context(
+            Config(cache_enabled=False, max_retries=0, coingecko_pro_api_key="k")
+        )
+        provider = CoinGeckoProvider(ctx)
+        asset = ResolvedAsset(query="BTC", symbol="BTC", coingecko_id="bitcoin")
+        request = _request(
+            start=datetime(2024, 1, 1, tzinfo=UTC),
+            end=datetime(2024, 1, 2, tzinfo=UTC),
+        )
+
+        metadata = await provider.fetch_history_metadata(asset, request)
+
+        assert metadata is not None
+        assert metadata.market_cap is None
+        assert metadata.as_of is None
+        assert metadata.market_cap_series == ()
         await http.aclose()
 
     @pytest.mark.asyncio
@@ -407,3 +477,66 @@ class TestHistoryOrchestration:
             end=datetime(2024, 1, 3, tzinfo=UTC),
         )
         assert not any(m.field == "history.coverage" for m in result.data_quality.missing)
+
+    @pytest.mark.asyncio
+    async def test_history_exposes_asset_metadata_and_venue_coverage(self) -> None:
+        from tickerkit.core import TickerKit
+
+        class MetadataProvider(_FakeHistoryProvider):
+            name = "fakehistmeta"
+            supports = frozenset({Capability.RESOLVE, Capability.HISTORY})
+
+            async def fetch_history_metadata(
+                self, asset: ResolvedAsset, request: HistoryRequest
+            ) -> HistoryAssetMetadata:
+                return HistoryAssetMetadata(
+                    quote_currency="USD",
+                    as_of=datetime(2024, 1, 3, tzinfo=UTC),
+                    market_cap=870_000_000_000.0,
+                    market_cap_series=(
+                        MarketCapPoint(
+                            timestamp=datetime(2024, 1, 3, tzinfo=UTC),
+                            market_cap=870_000_000_000.0,
+                        ),
+                    ),
+                    provenance=provenance_for(
+                        source="fakehistmeta:btc",
+                        capability=Capability.HISTORY,
+                        url="https://fake.test/btc/mcap",
+                    ),
+                )
+
+        from tickerkit.render import history_flat_metrics
+
+        kit = TickerKit(providers=(MetadataProvider,), config=Config(cache_ttl=0))
+        result = await kit.get_history("BTC", timeframe="1d")
+
+        assert result.asset_metadata is not None
+        assert result.market_cap == 870_000_000_000.0
+        assert result.market_metadata is result.asset_metadata
+        assert result.fdv is None
+        assert [(v.source, v.candles, v.in_consensus) for v in result.venue_coverage] == [
+            ("fakehist:btc", 3, True)
+        ]
+        assert not any(m.field == "history.market_cap" for m in result.data_quality.missing)
+        assert any(m.field == "history.fdv" for m in result.data_quality.missing)
+        payload = result.to_dict()
+        assert payload["asset_metadata"]["market_cap"] == 870_000_000_000.0
+        assert payload["venue_coverage"][0]["candles"] == 3
+        assert HistoryResult.from_dict(payload).asset_metadata == result.asset_metadata
+        row = history_flat_metrics(result)
+        assert row["market_cap"] == 870_000_000_000.0
+        assert row["venue_coverage"] == "fakehist:btc:3"
+
+    @pytest.mark.asyncio
+    async def test_missing_market_metadata_is_explained_not_fabricated(self) -> None:
+        from tickerkit.core import TickerKit
+
+        kit = TickerKit(providers=(_FakeHistoryProvider,), config=Config(cache_ttl=0))
+        result = await kit.get_history("BTC", timeframe="1d")
+
+        assert result.asset_metadata is not None
+        assert result.asset_metadata.market_cap is None
+        assert result.asset_metadata.fdv is None
+        missing = {m.field for m in result.data_quality.missing}
+        assert {"history.market_cap", "history.fdv"} <= missing

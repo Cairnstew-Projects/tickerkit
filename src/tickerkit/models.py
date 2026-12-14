@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 #: Current wire-schema version. Bump on any additive or behavioural shape change so a
 #: consumer can tell a payload written by an older release from a current one.
-SCHEMA_VERSION = "1.2"
+SCHEMA_VERSION = "1.3"
 
 
 # --------------------------------------------------------------------------- helpers
@@ -555,6 +555,46 @@ class HistoryConsensus:
 
 
 @dataclass(frozen=True, slots=True)
+class MarketCapPoint:
+    """One historical market-cap observation at a point in time."""
+
+    timestamp: datetime
+    market_cap: float
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryAssetMetadata:
+    """Point-in-time asset metadata for the history window, never today's snapshot.
+
+    ``market_cap`` and ``as_of`` describe the last observation in the window. Fields the
+    free history providers cannot supply stay ``None`` and are explained in
+    ``data_quality.missing`` rather than being back-filled from a live snapshot.
+    """
+
+    quote_currency: str
+    as_of: datetime | None = None
+    market_cap: float | None = None
+    fdv: float | None = None
+    market_cap_series: tuple[MarketCapPoint, ...] = ()
+    provenance: Provenance | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryVenueCoverage:
+    """Compact per-source sample and consensus summary for one history result."""
+
+    source: str
+    kind: str
+    candles: int = 0
+    first: datetime | None = None
+    last: datetime | None = None
+    complete: bool = False
+    truncated: bool = False
+    in_consensus: bool = False
+    deviation_pct: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class HistoryResult:
     """The history analogue of :class:`TickerSnapshot`."""
 
@@ -563,9 +603,26 @@ class HistoryResult:
     data_quality: DataQuality
     series: tuple[HistorySeries, ...] = ()
     consensus: HistoryConsensus | None = None
+    asset_metadata: HistoryAssetMetadata | None = None
+    venue_coverage: tuple[HistoryVenueCoverage, ...] = ()
     generated_at: datetime = field(default_factory=utcnow)
     query: str = ""
     schema_version: str = SCHEMA_VERSION
+
+    @property
+    def market_metadata(self) -> HistoryAssetMetadata | None:
+        """Alias for :attr:`asset_metadata`."""
+        return self.asset_metadata
+
+    @property
+    def market_cap(self) -> float | None:
+        """Window-end market cap, when a history provider supplied it."""
+        return self.asset_metadata.market_cap if self.asset_metadata else None
+
+    @property
+    def fdv(self) -> float | None:
+        """Window-end FDV, when a history provider supplied it."""
+        return self.asset_metadata.fdv if self.asset_metadata else None
 
     @property
     def ohlcv_series(self) -> tuple[HistorySeries, ...]:
@@ -1105,15 +1162,18 @@ __all__ = [
     "DepthBand",
     "DerivativesData",
     "Discrepancy",
+    "HistoryAssetMetadata",
     "HistoryCandle",
     "HistoryConsensus",
     "HistoryCoverage",
     "HistoryRequest",
     "HistoryResult",
     "HistorySeries",
+    "HistoryVenueCoverage",
     "Identity",
     "IdentityLinks",
     "Market",
+    "MarketCapPoint",
     "MissingField",
     "OHLCVSeries",
     "OnchainData",
