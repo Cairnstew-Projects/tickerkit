@@ -73,8 +73,8 @@ jobs:
       enable-sweep: false
       enable-gate-on-push: true
       implement-template: "feature"
-      oidc-client-id: "sk_8bb5b7cb-f772-4b85-a24a-d114974e9084"
-      pr-oidc-client-id: "sk_8207a89a-dfe0-4801-87e1-4294a902f42b"
+      oidc-client-id: "sk_f59bb5b6-8a53-4604-86f1-79016403ee75"
+      pr-oidc-client-id: "sk_f59bb5b6-8a53-4604-86f1-79016403ee75"
       pr-environment: "pr-review"
       setup-python: ""
       setup-uv: true
