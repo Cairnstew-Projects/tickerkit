@@ -1,6 +1,6 @@
 # tickerkit
 
-![CI](https://github.com/Cairnstew/tickerkit/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Cairnstew-Projects/tickerkit/actions/workflows/ci.yml/badge.svg)
 
 One call, one complete, provenance-tracked snapshot of everything obtainable for free
 about a crypto asset.
@@ -47,8 +47,8 @@ tickerkit is a normal Python package, published on PyPI and installable from thi
 pip install tickerkit            # or: uv add tickerkit
 
 # from this repository (any revision)
-pip install "git+https://github.com/Cairnstew/tickerkit.git@main"
-uv add "git+https://github.com/Cairnstew/tickerkit.git@main"
+pip install "git+https://github.com/Cairnstew-Projects/tickerkit.git@main"
+uv add "git+https://github.com/Cairnstew-Projects/tickerkit.git@main"
 
 # editable for development
 uv sync                          # or: pip install -e ".[dev]"
@@ -75,8 +75,8 @@ nix run .#tickerkit -- ETH --summary
 nix build .#default                     # -> result/bin/tickerkit
 
 # remote, straight from GitHub — works on any Nix machine with no checkout at all
-nix run github:Cairnstew/tickerkit -- SOL --summary
-nix run github:Cairnstew/tickerkit#tickerkit -- XRP --report
+nix run github:Cairnstew-Projects/tickerkit -- SOL --summary
+nix run github:Cairnstew-Projects/tickerkit#tickerkit -- XRP --report
 
 # the other app recipes
 nix run .#test              # offline test suite (uv on the host)
@@ -87,7 +87,7 @@ nix flake check             # ruff, sandboxed
 
 The `default`/`tickerkit` app runs the exact same CLI as the Python package — including
 `--history`, `--json`, `--frames`, and the git-trackable `QueryCache` — so
-`nix run github:Cairnstew/tickerkit -- BTC --report` is a one-liner ticker report.
+`nix run github:Cairnstew-Projects/tickerkit -- BTC --report` is a one-liner ticker report.
 
 ---
 

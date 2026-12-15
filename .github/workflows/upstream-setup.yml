@@ -29,13 +29,13 @@ jobs:
           repositories: ${{ vars.OPENCODE_UPSTREAM_REPOS }}
 
       - name: Create labels
-        uses: Cairnstew/opencode-ci/upstream@v0.7.2
+        uses: Cairnstew-Projects/opencode-ci/upstream@v0.7.2
         with:
           mode: init
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Check configuration
-        uses: Cairnstew/opencode-ci/upstream@v0.7.2
+        uses: Cairnstew-Projects/opencode-ci/upstream@v0.7.2
         with:
           mode: doctor
           github-token: ${{ secrets.GITHUB_TOKEN }}

@@ -157,7 +157,7 @@
       formatter = forAll (system: nixpkgs.legacyPackages.${system}.nixfmt-rfc-style);
 
       # Hermetic build from uv.lock: `nix build .#default`, `nix run .#default`,
-      # or remotely `nix run github:Cairnstew/tickerkit -- BTC`.
+      # or remotely `nix run github:Cairnstew-Projects/tickerkit -- BTC`.
       packages = forAll (
         system:
         let

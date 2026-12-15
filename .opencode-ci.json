@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/Cairnstew/opencode-ci/main/schema/opencode-ci.schema.json",
+  "$schema": "https://raw.githubusercontent.com/Cairnstew-Projects/opencode-ci/main/schema/opencode-ci.schema.json",
   "gate": {
     "onUsageError": "block",
     "daily": {
@@ -16,7 +16,7 @@
     "enabled": true,
     "mode": "propose",
     "owners": [
-      "Cairnstew"
+      "Cairnstew-Projects"
     ],
     "repos": [],
     "deny": [],

@@ -1,6 +1,6 @@
 # Automation
 
-`tickerkit` uses [opencode-ci](https://github.com/Cairnstew/opencode-ci) for
+`tickerkit` uses [opencode-ci](https://github.com/Cairnstew-Projects/opencode-ci) for
 budget-aware headless agent runs. Every paid run is gated by the OpenCode Go
 usage API before it starts.
 
@@ -14,7 +14,7 @@ usage API before it starts.
 | `upstream-setup.yml` | manual | upstream labels, diagnostics, and watcher dispatch |
 
 `opencode-ci.yml` calls
-[`Cairnstew/opencode-ci/.github/workflows/opencode-defaults.yml@main`](https://github.com/Cairnstew/opencode-ci/blob/main/docs/defaults.md)
+[`Cairnstew-Projects/opencode-ci/.github/workflows/opencode-defaults.yml@main`](https://github.com/Cairnstew-Projects/opencode-ci/blob/main/docs/defaults.md)
 once; the action steps live in opencode-ci. Its caller sets `setup`, `checks`,
 `add-paths`, OIDC ids, and the spread schedule, so this repository has no
 per-action workflow files.
