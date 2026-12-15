@@ -11,15 +11,17 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  release:
+    types: [published]
   schedule:
     - cron: "23 19 * * *"
-    - cron: "13,43 * * * *"
+    - cron: "29 19 * * *"
   workflow_dispatch:
     inputs:
       task:
         description: "Task to run"
         type: choice
-        options: [issue-fix, triage, pr-review, review, implement, harden, docs, failures, ci-review, fix-ci, upstream-watch, upstream-notify, gate]
+        options: [issue-fix, triage, pr-review, review, implement, harden, docs, failures, ci-review, fix-ci, upstream-watch, upstream-notify, upstream-backfill, upstream-broadcast, gate]
         default: gate
       mode:
         description: "Task mode (plan/apply/review/fix)"
@@ -50,6 +52,10 @@ on:
         description: "Upstream outcome (issue-fix)"
         type: string
         default: ""
+      upstream-tag:
+        description: "Tag for upstream-broadcast"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -68,7 +74,7 @@ jobs:
     secrets: inherit
     with:
       daily-cron: "23 19 * * *"
-      watch-cron: "13,43 * * * *"
+      watch-cron: "29 19 * * *"
       enable-implement: true
       enable-sweep: false
       enable-gate-on-push: true
@@ -111,3 +117,4 @@ jobs:
       pr-base: ${{ inputs.pr-base }}
       run-id: ${{ inputs.run-id }}
       upstream: ${{ inputs.upstream }}
+      upstream-tag: ${{ inputs.upstream-tag }}
