@@ -6,7 +6,7 @@ name: opencode ci
 
 on:
   issues:
-    types: [opened, reopened, labeled]
+    types: [opened, reopened, labeled, closed]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
@@ -19,7 +19,7 @@ on:
       task:
         description: "Task to run"
         type: choice
-        options: [issue-fix, triage, pr-review, review, implement, harden, docs, failures, ci-review, fix-ci, upstream-watch, gate]
+        options: [issue-fix, triage, pr-review, review, implement, harden, docs, failures, ci-review, fix-ci, upstream-watch, upstream-notify, gate]
         default: gate
       mode:
         description: "Task mode (plan/apply/review/fix)"
