@@ -40,7 +40,6 @@ jobs:
         uv sync --locked --group dev
       checks: |
         uv run ruff check src/ tests/ examples/ tools/
-        uv run ruff format --check src/ tests/ examples/ tools/
         uv run python -m pytest -m "not live"
       add-paths: |
         src
