@@ -1,0 +1,46 @@
+# Receiver example: apply an upstream issue transition locally. Copy to
+# .github/workflows/upstream-receive.yml in a subscriber repository.
+# The workflow only writes in this repository (labels, comments, local
+# restarts); no cross-repository credential is needed.
+name: opencode upstream receive
+run-name: "upstream.issue.changed ${{ github.event.client_payload.id }}"
+
+on:
+  repository_dispatch:
+    types: [upstream.issue.changed]
+
+permissions:
+  contents: read
+  issues: write
+  actions: write
+
+concurrency:
+  group: upstream-receive-${{ github.event.client_payload.data.upstream }}-${{ github.event.client_payload.data.issue }}
+  cancel-in-progress: false
+
+jobs:
+  receive:
+    if: |
+      vars.OPENCODE_CI_PAUSED != 'true' &&
+      vars.OPENCODE_CI_PAUSED != '1' &&
+      ((vars.OPENCODE_REPO_CONNECT_SENDER != '' && github.event.sender.login == vars.OPENCODE_REPO_CONNECT_SENDER) ||
+       (vars.OPENCODE_REPO_CONNECT_SENDER == '' && github.event.sender.type == 'Bot'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Validate repo-connect envelope
+        id: event
+        uses: Cairnstew-Projects/repo-connect/receiver@30e2c4f1404a6bcf85e16743add08045cdb68d58
+
+      - name: Apply local upstream transition
+        uses: Cairnstew-Projects/opencode-ci/upstream@main
+        with:
+          mode: receive
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          dispatch-workflow: opencode-ci.yml
+          dispatch-mode: fix
