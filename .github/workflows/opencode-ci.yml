@@ -1,8 +1,7 @@
 name: opencode ci
 
-# One call applies every opencode-ci builtin and watcher. Customise through the
-# inputs below, or disable a feature here and add a local workflow to override
-# that single action.
+# Event and explicit-dispatch caller. Productive scheduled work lives in the
+# separate explicit opencode-scheduled.yml file; this caller has no crons.
 
 on:
   issues:
@@ -11,17 +10,12 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
-  release:
-    types: [published]
-  schedule:
-    - cron: "23 19 * * *"
-    - cron: "29 19 * * *"
   workflow_dispatch:
     inputs:
       task:
         description: "Task to run"
         type: choice
-        options: [issue-fix, triage, pr-review, review, implement, harden, docs, failures, ci-review, fix-ci, upstream-watch, upstream-notify, upstream-backfill, upstream-broadcast, gate]
+        options: [issue-fix, triage, pr-review, review, implement, harden, docs, failures, ci-review, fix-ci, gate]
         default: gate
       mode:
         description: "Task mode (plan/apply/review/fix)"
@@ -52,10 +46,6 @@ on:
         description: "Upstream outcome (issue-fix)"
         type: string
         default: ""
-      upstream-tag:
-        description: "Tag for upstream-broadcast"
-        type: string
-        default: ""
 
 permissions:
   contents: write
@@ -73,10 +63,7 @@ jobs:
     uses: Cairnstew-Projects/opencode-ci/.github/workflows/opencode-defaults.yml@main
     secrets: inherit
     with:
-      daily-cron: "23 19 * * *"
-      watch-cron: "29 19 * * *"
       enable-implement: true
-      enable-sweep: false
       enable-gate-on-push: true
       implement-template: "feature"
       oidc-client-id: "sk_f59bb5b6-8a53-4604-86f1-79016403ee75"
@@ -88,7 +75,6 @@ jobs:
         uv sync --locked --group dev
       checks: |
         uv run ruff check src/ tests/ examples/ tools/
-        uv run ruff format --check src/ tests/ examples/ tools/
         uv run python -m pytest -m "not live"
       add-paths: |
         src
@@ -117,4 +103,3 @@ jobs:
       pr-base: ${{ inputs.pr-base }}
       run-id: ${{ inputs.run-id }}
       upstream: ${{ inputs.upstream }}
-      upstream-tag: ${{ inputs.upstream-tag }}

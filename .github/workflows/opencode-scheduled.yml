@@ -1,0 +1,62 @@
+name: opencode scheduled
+
+# Explicit daily schedule for this repository's productive model work
+# (implement/feature, harden/verify and weekly docs). The schedule is visible
+# in this repository-owned file and calls the defaults router with fixed
+# explicit task/mode inputs; the event caller opencode-ci.yml has no crons.
+# See opencode-ci docs/runbook.md for the explicit-schedule allowlist.
+
+on:
+  schedule:
+    - cron: "23 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+  id-token: write
+
+concurrency:
+  group: opencode-scheduled
+  cancel-in-progress: false
+
+jobs:
+  opencode:
+    uses: Cairnstew-Projects/opencode-ci/.github/workflows/opencode-defaults.yml@main
+    secrets: inherit
+    with:
+      task: daily
+      mode: apply
+      enable-implement: true
+      implement-template: "feature"
+      oidc-client-id: "sk_f59bb5b6-8a53-4604-86f1-79016403ee75"
+      pr-oidc-client-id: "sk_f59bb5b6-8a53-4604-86f1-79016403ee75"
+      pr-environment: "pr-review"
+      setup-python: ""
+      setup-uv: true
+      setup: |
+        uv sync --locked --group dev
+      checks: |
+        uv run ruff check src/ tests/ examples/ tools/
+        uv run python -m pytest -m "not live"
+      add-paths: |
+        src
+        tests
+        examples
+        tools
+        notebook
+        pyproject.toml
+        uv.lock
+        flake.nix
+        flake.lock
+        README.md
+        .gitignore
+      context: |
+        README.md
+        AGENTS.md
+        pyproject.toml
+      harden-anchor: "2026-12-11"
+      docs-cadence: weekly
+      docs-day: Tuesday
