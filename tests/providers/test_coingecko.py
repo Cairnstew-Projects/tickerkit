@@ -294,3 +294,4 @@ def test_coin_path_escapes_caller_supplied_id() -> None:
         CoinGeckoProvider._coin_path("a/b?c", "/market_chart/range")
         == "/coins/a%2Fb%3Fc/market_chart/range"
     )
+    assert CoinGeckoProvider._coin_path("..") == "/coins/%2E%2E"

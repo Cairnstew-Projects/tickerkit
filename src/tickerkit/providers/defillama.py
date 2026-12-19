@@ -385,7 +385,10 @@ class DefiLlamaProvider(Provider):
     async def _fetch_protocol(
         self, slug: str, asset: ResolvedAsset, category_hint: str | None = None
     ) -> _ProtocolResult | None:
-        url = f"{BASE_URL}/protocol/{urlquote(slug, safe='')}"
+        segment = urlquote(slug, safe="")
+        if segment in {".", ".."}:
+            segment = segment.replace(".", "%2E")
+        url = f"{BASE_URL}/protocol/{segment}"
         try:
             await self.ctx.throttle()
             data = cast("dict[str, Any]", await self.ctx.http.get_json(url))

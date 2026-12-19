@@ -117,7 +117,10 @@ class CoinGeckoProvider(Provider):
     @staticmethod
     def _coin_path(coin_id: str, suffix: str = "") -> str:
         """Build a coin path, escaping the caller-supplied id so it cannot alter the URL."""
-        return f"/coins/{urlquote(coin_id, safe='')}{suffix}"
+        segment = urlquote(coin_id, safe="")
+        if segment in {".", ".."}:
+            segment = segment.replace(".", "%2E")
+        return f"/coins/{segment}{suffix}"
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> tuple[Any, str]:
         url = self._url(path, params)
