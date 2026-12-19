@@ -156,7 +156,9 @@ async def _fetch(args: argparse.Namespace) -> list[TickerSnapshot]:
     config = Config.from_env()
     if args.no_cache:
         config = config.with_overrides(cache_enabled=False)
-    return await aget_tickers(args.ticker, config=config, **_overrides(args))
+    return await aget_tickers(
+        args.ticker, config=config, concurrency=args.concurrency, **_overrides(args)
+    )
 
 
 def _overrides(args: argparse.Namespace) -> dict[str, Any]:

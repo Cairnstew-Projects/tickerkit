@@ -70,9 +70,10 @@ TICKERKIT_CMC_API_KEY
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
@@ -106,24 +107,30 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in _TRUE
 
 
-def _env_int(name: str, default: int) -> int:
+def _env_int(name: str, default: int, *, minimum: int = 0) -> int:
     raw = _env_opt(name)
     if raw is None:
         return default
     try:
-        return int(raw)
+        value = int(raw)
     except ValueError:
         return default
+    return value if value >= minimum else default
 
 
-def _env_float(name: str, default: float) -> float:
+def _env_float(name: str, default: float, *, minimum: float | None = None) -> float:
     raw = _env_opt(name)
     if raw is None:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         return default
+    if not math.isfinite(value):
+        return default
+    if minimum is not None and value < minimum:
+        return default
+    return value
 
 
 def _env_tuple(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -241,9 +248,10 @@ class Config:
     history_max_calls: int = 25
 
     # Provider credentials (never hardcoded; absent => provider skipped or keyless).
-    coingecko_api_key: str | None = None
-    coingecko_pro_api_key: str | None = None
-    cmc_api_key: str | None = None
+    # repr=False keeps keys out of accidental ``print(config)``/logs.
+    coingecko_api_key: str | None = field(default=None, repr=False)
+    coingecko_pro_api_key: str | None = field(default=None, repr=False)
+    cmc_api_key: str | None = field(default=None, repr=False)
 
     extra: Mapping[str, str] = MappingProxyType({})
     """Free-form provider-specific settings; primarily used by tests and embedders."""
@@ -255,37 +263,41 @@ class Config:
             quote_currency=_env_str("TICKERKIT_QUOTE_CURRENCY", "USD").upper(),
             exchanges=_env_tuple("TICKERKIT_EXCHANGES", DEFAULT_EXCHANGES),
             perp_exchanges=_env_tuple("TICKERKIT_PERP_EXCHANGES", DEFAULT_PERP_EXCHANGES),
-            http_timeout=_env_float("TICKERKIT_HTTP_TIMEOUT", 15.0),
-            rate_limit_rpm=_env_int("TICKERKIT_RATE_LIMIT", 60),
-            max_concurrency=_env_int("TICKERKIT_MAX_CONCURRENCY", 8),
+            http_timeout=_env_float("TICKERKIT_HTTP_TIMEOUT", 15.0, minimum=0.001),
+            rate_limit_rpm=_env_int("TICKERKIT_RATE_LIMIT", 60, minimum=1),
+            max_concurrency=_env_int("TICKERKIT_MAX_CONCURRENCY", 8, minimum=1),
             max_retries=_env_int("TICKERKIT_MAX_RETRIES", 3),
-            retry_max_after=_env_float("TICKERKIT_MAX_RETRY_AFTER", 60.0),
+            retry_max_after=_env_float("TICKERKIT_MAX_RETRY_AFTER", 60.0, minimum=0.0),
             cache_enabled=_env_bool("TICKERKIT_CACHE_ENABLED", True),
-            cache_ttl=_env_float("TICKERKIT_CACHE_TTL", 30.0),
+            cache_ttl=_env_float("TICKERKIT_CACHE_TTL", 30.0, minimum=0.0),
             cache_path=_env_path("TICKERKIT_CACHE_PATH"),
-            cache_max_entries=_env_int("TICKERKIT_CACHE_MAX_ENTRIES", 2000),
-            cache_max_bytes=_env_int("TICKERKIT_CACHE_MAX_BYTES", 10 * 1024 * 1024),
-            outlier_pct=_env_float("TICKERKIT_OUTLIER_PCT", 5.0),
-            stale_seconds=_env_float("TICKERKIT_STALE_SECONDS", 120.0),
+            cache_max_entries=_env_int("TICKERKIT_CACHE_MAX_ENTRIES", 2000, minimum=1),
+            cache_max_bytes=_env_int("TICKERKIT_CACHE_MAX_BYTES", 10 * 1024 * 1024, minimum=1),
+            outlier_pct=_env_float("TICKERKIT_OUTLIER_PCT", 5.0, minimum=0.0),
+            stale_seconds=_env_float("TICKERKIT_STALE_SECONDS", 120.0, minimum=0.0),
             exclude_stale_from_consensus=_env_bool(
                 "TICKERKIT_EXCLUDE_STALE_FROM_CONSENSUS", True
             ),
             max_clock_skew_seconds=_env_float(
-                "TICKERKIT_MAX_CLOCK_SKEW", 120.0
+                "TICKERKIT_MAX_CLOCK_SKEW", 120.0, minimum=0.0
             ),
             consensus_spread_warn_pct=_env_float(
-                "TICKERKIT_CONSENSUS_SPREAD_WARN_PCT", 1.0
+                "TICKERKIT_CONSENSUS_SPREAD_WARN_PCT", 1.0, minimum=0.0
             ),
-            aggregator_check_pct=_env_float("TICKERKIT_AGGREGATOR_CHECK_PCT", 1.0),
+            aggregator_check_pct=_env_float(
+                "TICKERKIT_AGGREGATOR_CHECK_PCT", 1.0, minimum=0.0
+            ),
             aggregator_stale_seconds=_env_float(
-                "TICKERKIT_AGGREGATOR_STALE_SECONDS", 300.0
+                "TICKERKIT_AGGREGATOR_STALE_SECONDS", 300.0, minimum=0.0
             ),
-            orderbook_depth=_env_int("TICKERKIT_ORDERBOOK_DEPTH", 20),
-            trades_limit=_env_int("TICKERKIT_TRADES_LIMIT", 100),
-            ohlcv_limit=_env_int("TICKERKIT_OHLCV_LIMIT", 200),
+            orderbook_depth=_env_int("TICKERKIT_ORDERBOOK_DEPTH", 20, minimum=1),
+            trades_limit=_env_int("TICKERKIT_TRADES_LIMIT", 100, minimum=1),
+            ohlcv_limit=_env_int("TICKERKIT_OHLCV_LIMIT", 200, minimum=1),
             ohlcv_timeframes=_env_tuple("TICKERKIT_OHLCV_TIMEFRAMES", ("5m", "1h", "1d")),
-            history_max_calls=_env_int("TICKERKIT_HISTORY_MAX_CALLS", 25),
-            history_discrepancy_pct=_env_float("TICKERKIT_HISTORY_DISCREPANCY_PCT", 1.0),
+            history_max_calls=_env_int("TICKERKIT_HISTORY_MAX_CALLS", 25, minimum=1),
+            history_discrepancy_pct=_env_float(
+                "TICKERKIT_HISTORY_DISCREPANCY_PCT", 1.0, minimum=0.0
+            ),
             coingecko_api_key=_env_opt("TICKERKIT_COINGECKO_API_KEY"),
             coingecko_pro_api_key=_env_opt("TICKERKIT_COINGECKO_PRO_API_KEY"),
             cmc_api_key=_env_opt("TICKERKIT_CMC_API_KEY"),

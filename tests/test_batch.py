@@ -510,6 +510,22 @@ class TestCommandLine:
         assert code == 0
         assert seen == [["BTC", "ETH", "SOL"]], "the CLI must batch, not loop"
 
+    def test_concurrency_flag_is_forwarded(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from tickerkit import cli
+
+        seen: dict[str, Any] = {}
+
+        async def fake(tickers: Any, **kwargs: Any) -> Any:
+            seen.update(kwargs)
+            return []
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        assert cli.main(["BTC", "ETH", "--concurrency", "3"]) == 0
+        assert seen["concurrency"] == 3
+        capsys.readouterr()
+
     def test_metrics_is_a_bare_object_for_one_ticker(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:

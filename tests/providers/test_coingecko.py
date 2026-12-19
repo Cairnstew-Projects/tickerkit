@@ -287,3 +287,10 @@ async def test_cache_prevents_a_second_market_request() -> None:
     await http.aclose()
 
 
+
+
+def test_coin_path_escapes_caller_supplied_id() -> None:
+    assert (
+        CoinGeckoProvider._coin_path("a/b?c", "/market_chart/range")
+        == "/coins/a%2Fb%3Fc/market_chart/range"
+    )

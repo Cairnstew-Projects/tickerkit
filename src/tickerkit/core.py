@@ -334,10 +334,14 @@ class TickerKit:
             for capability in _fetch_plan(provider.supports)
         ]
 
-        results = await asyncio.gather(
-            *(_run_capture(providers[name], cap, asset) for name, cap in plan),
-            return_exceptions=True,
-        )
+        try:
+            results = await asyncio.gather(
+                *(_run_capture(providers[name], cap, asset) for name, cap in plan),
+                return_exceptions=True,
+            )
+        except BaseException:
+            await _aclose_providers(providers.values())
+            raise
 
         venues: list[VenueTicker] = []
         orderbooks: list[OrderBook] = []
@@ -429,53 +433,61 @@ class TickerKit:
             for context in contexts.values():
                 context.config = config
 
-        results = await asyncio.gather(
-            *(provider.fetch_history(asset, request) for provider in providers.values()),
-            return_exceptions=True,
-        )
-        series: list[HistorySeries] = []
-        contributed: set[str] = set()
-        for name, outcome in zip(providers, results, strict=True):
-            context = contexts[name]
-            if isinstance(outcome, BaseException):
-                context.note_error(name, Capability.HISTORY, outcome)
-                continue
-            provider_series = _as_series(outcome)
-            if provider_series:
-                contributed.add(name)
-                series.extend(provider_series)
+        try:
+            results = await asyncio.gather(
+                *(provider.fetch_history(asset, request) for provider in providers.values()),
+                return_exceptions=True,
+            )
+            series: list[HistorySeries] = []
+            contributed: set[str] = set()
+            for name, outcome in zip(providers, results, strict=True):
+                context = contexts[name]
+                if isinstance(outcome, BaseException):
+                    context.note_error(name, Capability.HISTORY, outcome)
+                    continue
+                provider_series = _as_series(outcome)
+                if provider_series:
+                    contributed.add(name)
+                    series.extend(provider_series)
 
-        metadata: HistoryAssetMetadata | None = None
-        for name in providers:
-            if name not in contributed:
-                continue
-            context = contexts[name]
-            try:
-                candidate = await providers[name].fetch_history_metadata(asset, request)
-            except Exception as exc:
-                context.note_error(name, Capability.HISTORY, exc)
-                continue
-            if candidate is None:
-                continue
-            if metadata is None:
-                metadata = candidate
-            else:
-                # Prefer a block that actually carries a market cap, while filling any
-                # field the earlier block left absent.
-                base = (
-                    candidate
-                    if metadata.market_cap is None and candidate.market_cap is not None
-                    else metadata
-                )
-                fill = candidate if base is metadata else metadata
-                metadata = replace(
-                    base,
-                    as_of=base.as_of if base.as_of is not None else fill.as_of,
-                    market_cap=base.market_cap if base.market_cap is not None else fill.market_cap,
-                    fdv=base.fdv if base.fdv is not None else fill.fdv,
-                    market_cap_series=base.market_cap_series or fill.market_cap_series,
-                    provenance=base.provenance if base.provenance is not None else fill.provenance,
-                )
+            metadata: HistoryAssetMetadata | None = None
+            for name in providers:
+                if name not in contributed:
+                    continue
+                context = contexts[name]
+                try:
+                    candidate = await providers[name].fetch_history_metadata(asset, request)
+                except Exception as exc:
+                    context.note_error(name, Capability.HISTORY, exc)
+                    continue
+                if candidate is None:
+                    continue
+                if metadata is None:
+                    metadata = candidate
+                else:
+                    # Prefer a block that actually carries a market cap, while filling any
+                    # field the earlier block left absent.
+                    base = (
+                        candidate
+                        if metadata.market_cap is None and candidate.market_cap is not None
+                        else metadata
+                    )
+                    fill = candidate if base is metadata else metadata
+                    metadata = replace(
+                        base,
+                        as_of=base.as_of if base.as_of is not None else fill.as_of,
+                        market_cap=(
+                            base.market_cap if base.market_cap is not None else fill.market_cap
+                        ),
+                        fdv=base.fdv if base.fdv is not None else fill.fdv,
+                        market_cap_series=base.market_cap_series or fill.market_cap_series,
+                        provenance=(
+                            base.provenance if base.provenance is not None else fill.provenance
+                        ),
+                    )
+        except BaseException:
+            await _aclose_providers(providers.values())
+            raise
 
         try:
             return self._build_history_result(
@@ -677,13 +689,14 @@ class TickerKit:
             config, http, Capability.RESOLVE
         )
 
-        results = await asyncio.gather(
-            *(_run_capture(provider, Capability.RESOLVE, None, query=ticker)
-              for provider in resolvers.values()),
-            return_exceptions=True,
-        )
-
-        await _aclose_providers(resolvers.values())
+        try:
+            results = await asyncio.gather(
+                *(_run_capture(provider, Capability.RESOLVE, None, query=ticker)
+                  for provider in resolvers.values()),
+                return_exceptions=True,
+            )
+        finally:
+            await _aclose_providers(resolvers.values())
 
         contributions: list[tuple[str, ResolvedAsset]] = []
         for name, outcome in zip(resolvers, results, strict=True):

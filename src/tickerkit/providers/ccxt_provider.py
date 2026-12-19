@@ -34,7 +34,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 import ccxt.async_support as ccxt_async
@@ -571,17 +571,11 @@ class CcxtProvider(Provider):
         candles: list[Candle] = []
         malformed = 0
         for row in raw:
-            if len(row) < 6:
+            parsed = _valid_ohlcv_row(row)
+            if parsed is None:
                 malformed += 1
                 continue
-            ts = epoch_ms_to_utc(row[0])
-            o, h, low_, c, v = (finite(x) for x in row[1:6])
-            if ts is None or o is None or h is None or low_ is None or c is None or v is None:
-                malformed += 1
-                continue
-            if bar_issues(open=o, high=h, low=low_, close=c, volume=v):
-                malformed += 1
-                continue
+            ts, o, h, low_, c, v = parsed
             candles.append(
                 Candle(timestamp=ts, open=o, high=h, low=low_, close=c, volume=v)
             )
@@ -1101,6 +1095,21 @@ async def _paginate_ohlcv(
     return rows, calls, truncated
 
 
+def _valid_ohlcv_row(
+    row: list[float],
+) -> tuple[datetime, float, float, float, float, float] | None:
+    """Parse one ccxt OHLCV row, or ``None`` when it is malformed."""
+    if len(row) < 6:
+        return None
+    ts = epoch_ms_to_utc(row[0])
+    o, h, low_, c, v = (finite(x) for x in row[1:6])
+    if ts is None or o is None or h is None or low_ is None or c is None or v is None:
+        return None
+    if bar_issues(open=o, high=h, low=low_, close=c, volume=v):
+        return None
+    return ts, o, h, low_, c, v
+
+
 def _candles_from_rows(raw: list[list[float]]) -> tuple[list[HistoryCandle], int]:
     """Convert ccxt ``[[ts, o, h, l, c, v], ...]`` rows into valid history candles.
 
@@ -1111,17 +1120,11 @@ def _candles_from_rows(raw: list[list[float]]) -> tuple[list[HistoryCandle], int
     out: list[HistoryCandle] = []
     dropped = 0
     for row in raw:
-        if len(row) < 6:
+        parsed = _valid_ohlcv_row(row)
+        if parsed is None:
             dropped += 1
             continue
-        ts = epoch_ms_to_utc(row[0])
-        o, h, low_, c, v = (finite(x) for x in row[1:6])
-        if ts is None or o is None or h is None or low_ is None or c is None or v is None:
-            dropped += 1
-            continue
-        if bar_issues(open=o, high=h, low=low_, close=c, volume=v):
-            dropped += 1
-            continue
+        ts, o, h, low_, c, v = parsed
         out.append(HistoryCandle(timestamp=ts, close=c, open=o, high=h, low=low_, volume=v))
     return out, dropped
 

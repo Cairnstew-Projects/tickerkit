@@ -7,6 +7,7 @@ A 400/401/403/404 is a caller or credential problem — retrying it just wastes 
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import time
 from types import TracebackType
@@ -15,7 +16,7 @@ from typing import Any, Self
 import httpx
 
 from .config import Config
-from .errors import RateLimitExceeded
+from .errors import ProviderError, RateLimitExceeded
 
 #: HTTP statuses worth another attempt.
 # 402 is deliberately absent: a *bare* 402 is a permanent entitlement failure, and
@@ -27,6 +28,11 @@ RETRYABLE_STATUS: frozenset[int] = frozenset({408, 425, 429, 500, 502, 503, 504}
 #: Cap on how long a provider may park us via ``Retry-After``. A hostile or buggy value
 #: must not turn one throttled call into an hours-long stall.
 MAX_RETRY_AFTER = 60.0
+
+#: Upper bound on a single JSON response body. Provider replies are at most a few MiB
+#: (DefiLlama's protocols list is ~7.5 MB at time of writing); a hostile or broken
+#: upstream must not be able to make the process allocate without limit.
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
 #: Reminder appended to a throttling error when the provider suggests nothing better.
 GENERIC_HINT = (
@@ -320,9 +326,22 @@ class HttpClient:
             # same `try`, so signalling the retry in-band is the only correct option.
             throttle_delay: float | None = None
             try:
-                response = await self._client.get(url, params=params, headers=headers)
-                response.raise_for_status()
-                return response.json()
+                async with self._client.stream(
+                    "GET", url, params=params, headers=headers
+                ) as response:
+                    response.raise_for_status()
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in response.aiter_bytes():
+                        total += len(chunk)
+                        if total > MAX_RESPONSE_BYTES:
+                            raise ProviderError(
+                                self.source,
+                                f"{self.source} response exceeded "
+                                f"{MAX_RESPONSE_BYTES} byte limit",
+                            )
+                        chunks.append(chunk)
+                    return json.loads(b"".join(chunks))
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
                 # 402 is a throttle only when the source says when to come back — see
@@ -406,4 +425,11 @@ class HttpClient:
         await self.aclose()
 
 
-__all__ = ["RETRYABLE_STATUS", "HttpClient", "RateLimiter", "RetryPolicy"]
+__all__ = [
+    "MAX_RESPONSE_BYTES",
+    "MAX_RETRY_AFTER",
+    "RETRYABLE_STATUS",
+    "HttpClient",
+    "RateLimiter",
+    "RetryPolicy",
+]
