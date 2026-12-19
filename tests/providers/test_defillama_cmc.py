@@ -477,3 +477,21 @@ class TestAmbiguousProtocolRefusal:
         # Chain TVL, not the $238 of some unrelated protocol.
         assert data.tvl == 6210773694.47
         await http.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_protocol_slug_is_url_escaped() -> None:
+    route = respx.get(f"{LLAMA_URL}/protocol/a%2Fb%3Fc").mock(
+        return_value=httpx.Response(404)
+    )
+    dot_route = respx.get(f"{LLAMA_URL}/protocol/%2E%2E").mock(
+        return_value=httpx.Response(404)
+    )
+    _config, http, ctx = _ctx()
+    provider = DefiLlamaProvider(ctx)
+    await provider._fetch_protocol("a/b?c", ResolvedAsset(query="X", symbol="X"))
+    await provider._fetch_protocol("..", ResolvedAsset(query="X", symbol="X"))
+    assert route.called
+    assert dot_route.called
+    await http.aclose()

@@ -343,7 +343,7 @@ via `respx` fixtures plus the same fake venue used here.
 result = subprocess.run(
     [sys.executable, "-m", "pytest", "-q",
      "tests/test_history.py", "tests/providers/test_history_providers.py"],
-    capture_output=True, text=True,
+    capture_output=True, text=True, timeout=300,
 )
 print(result.stdout.strip()[-800:])
 print("pytest exit:", result.returncode)

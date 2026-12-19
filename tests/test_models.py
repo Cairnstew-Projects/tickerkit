@@ -215,6 +215,28 @@ class TestConfig:
         assert Config().coingecko_pro_api_key is None
         assert Config().cmc_api_key is None
 
+    def test_credentials_are_hidden_from_repr(self) -> None:
+        config = Config(
+            coingecko_api_key="cg-secret",
+            coingecko_pro_api_key="pro-secret",
+            cmc_api_key="cmc-secret",
+        )
+        rendered = repr(config)
+        assert "cg-secret" not in rendered
+        assert "pro-secret" not in rendered
+        assert "cmc-secret" not in rendered
+
+    def test_invalid_numeric_env_values_fall_back(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("TICKERKIT_RATE_LIMIT", "-5")
+        monkeypatch.setenv("TICKERKIT_HTTP_TIMEOUT", "nan")
+        monkeypatch.setenv("TICKERKIT_CACHE_TTL", "inf")
+        config = Config.from_env()
+        assert config.rate_limit_rpm == 60
+        assert config.http_timeout == 15.0
+        assert config.cache_ttl == 30.0
+
 
 class TestDataQualityStatus:
     def test_clean_result_is_ok(self) -> None:

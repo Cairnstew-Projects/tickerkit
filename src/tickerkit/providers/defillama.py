@@ -385,7 +385,10 @@ class DefiLlamaProvider(Provider):
     async def _fetch_protocol(
         self, slug: str, asset: ResolvedAsset, category_hint: str | None = None
     ) -> _ProtocolResult | None:
-        url = f"{BASE_URL}/protocol/{slug}"
+        segment = urlquote(slug, safe="")
+        if segment in {".", ".."}:
+            segment = segment.replace(".", "%2E")
+        url = f"{BASE_URL}/protocol/{segment}"
         try:
             await self.ctx.throttle()
             data = cast("dict[str, Any]", await self.ctx.http.get_json(url))
@@ -728,17 +731,17 @@ def _slug_from_name(name: str | None) -> str | None:
     if not name:
         return None
     slug = name.strip().lower().replace(" ", "-")
-    return urlquote(slug) if slug and slug.isascii() else None
+    return slug if slug and slug.isascii() else None
 
 
 def _slug_of(row: dict[str, Any]) -> str | None:
     """The path slug, with a defensive fallback to a name-derived slug."""
     slug = row.get("slug")
     if isinstance(slug, str) and slug.strip():
-        return urlquote(slug.strip().lower())
+        return slug.strip().lower()
     name = row.get("name")
     if isinstance(name, str) and name.strip():
-        return urlquote(name.strip().lower().replace(" ", "-"))
+        return name.strip().lower().replace(" ", "-")
     return None
 
 

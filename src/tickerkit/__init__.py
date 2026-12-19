@@ -11,7 +11,7 @@ required; optional providers light up when their env var is present.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from typing import Any, cast
 
 from .cache import Cache, CacheLimits, CacheWithAge, MemoryCache, NullCache, SQLiteCache
@@ -157,6 +157,17 @@ __all__ = [
 ]
 
 
+def _run_sync[T](operation: Callable[[], Coroutine[Any, Any, T]], *, name: str) -> T:
+    """Run an async convenience wrapper outside an event loop, or explain why not."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(operation())
+    raise ConfigurationError(
+        f"{name}() cannot run inside an event loop; await a{name}() instead"
+    )
+
+
 async def aget_ticker(ticker: str, **kwargs: Any) -> TickerSnapshot:
     """Fetch a snapshot for ``ticker`` asynchronously.
 
@@ -174,13 +185,7 @@ def get_ticker(ticker: str, **kwargs: Any) -> TickerSnapshot:
 
     A synchronous convenience wrapper; inside an event loop use :func:`aget_ticker`.
     """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(aget_ticker(ticker, **kwargs))
-    raise ConfigurationError(
-        "get_ticker() cannot run inside an event loop; await aget_ticker() instead"
-    )
+    return _run_sync(lambda: aget_ticker(ticker, **kwargs), name="get_ticker")
 
 
 async def aget_tickers(tickers: Sequence[str], **kwargs: Any) -> list[TickerSnapshot]:
@@ -210,13 +215,7 @@ def get_tickers(tickers: Sequence[str], **kwargs: Any) -> list[TickerSnapshot]:
 
     A synchronous convenience wrapper; inside an event loop use :func:`aget_tickers`.
     """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(aget_tickers(tickers, **kwargs))
-    raise ConfigurationError(
-        "get_tickers() cannot run inside an event loop; await aget_tickers() instead"
-    )
+    return _run_sync(lambda: aget_tickers(tickers, **kwargs), name="get_tickers")
 
 
 async def aget_history(ticker: str, **kwargs: Any) -> HistoryResult:
@@ -236,10 +235,4 @@ def get_history(ticker: str, **kwargs: Any) -> HistoryResult:
 
     A synchronous convenience wrapper; inside an event loop use :func:`aget_history`.
     """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(aget_history(ticker, **kwargs))
-    raise ConfigurationError(
-        "get_history() cannot run inside an event loop; await aget_history() instead"
-    )
+    return _run_sync(lambda: aget_history(ticker, **kwargs), name="get_history")

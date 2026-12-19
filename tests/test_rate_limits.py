@@ -13,7 +13,9 @@ import pytest
 import respx
 
 from tickerkit import Config, RateLimitExceeded, TickerKit
+from tickerkit import http as http_module
 from tickerkit.capabilities import Capability
+from tickerkit.errors import ProviderError as TransportError
 from tickerkit.http import MAX_RETRY_AFTER, HttpClient, parse_retry_after
 from tickerkit.models import ProviderError
 from tickerkit.providers.coingecko import CoinGeckoProvider
@@ -132,6 +134,20 @@ class TestThrottleIdentification:
         respx.get(URL).mock(return_value=httpx.Response(404))
         client = _client()
         with pytest.raises(httpx.HTTPStatusError):
+            await client.get_json(URL)
+        await client.aclose()
+
+
+class TestResponseBound:
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_oversized_response_is_rejected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(http_module, "MAX_RESPONSE_BYTES", 16)
+        respx.get(URL).mock(return_value=httpx.Response(200, content=b'{"x":"' + b"a" * 64 + b'"}'))
+        client = HttpClient(config=Config(max_retries=0))
+        with pytest.raises(TransportError, match="byte limit"):
             await client.get_json(URL)
         await client.aclose()
 

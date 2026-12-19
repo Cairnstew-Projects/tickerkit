@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Any, cast
+from urllib.parse import quote as urlquote
 from urllib.parse import urlencode
 
 from ..capabilities import Capability
@@ -112,6 +113,14 @@ class CoinGeckoProvider(Provider):
             if clean:
                 url = f"{url}?{urlencode(clean)}"
         return url
+
+    @staticmethod
+    def _coin_path(coin_id: str, suffix: str = "") -> str:
+        """Build a coin path, escaping the caller-supplied id so it cannot alter the URL."""
+        segment = urlquote(coin_id, safe="")
+        if segment in {".", ".."}:
+            segment = segment.replace(".", "%2E")
+        return f"/coins/{segment}{suffix}"
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> tuple[Any, str]:
         url = self._url(path, params)
@@ -223,7 +232,7 @@ class CoinGeckoProvider(Provider):
         if not coin_id:
             return None
 
-        path = f"/coins/{coin_id}"
+        path = self._coin_path(coin_id)
         params = {
             "localization": "false",
             "tickers": "false",
@@ -424,7 +433,7 @@ class CoinGeckoProvider(Provider):
         )
         memo = self._history_payloads.get(key)
         if memo is None:
-            path = f"/coins/{coin_id}/market_chart/range"
+            path = self._coin_path(coin_id, "/market_chart/range")
             params = {
                 "vs_currency": self.ctx.config.quote_currency.lower(),
                 "from": int(start.timestamp()),
@@ -475,7 +484,7 @@ class CoinGeckoProvider(Provider):
             candles.append(HistoryCandle(timestamp=timestamp, close=price))
 
         ordered = normalise_candles(candles, request, align=True)
-        path = f"/coins/{coin_id}/market_chart/range"
+        path = self._coin_path(coin_id, "/market_chart/range")
         prov = provenance_for(
             source=f"coingecko:{path}",
             capability=Capability.HISTORY,
@@ -538,7 +547,7 @@ class CoinGeckoProvider(Provider):
         points = tuple(
             MarketCapPoint(timestamp=c.timestamp, market_cap=c.close) for c in ordered_caps
         )
-        path = f"/coins/{coin_id}/market_chart/range"
+        path = self._coin_path(coin_id, "/market_chart/range")
         prov = provenance_for(
             source=f"coingecko:{path}",
             capability=Capability.HISTORY,
