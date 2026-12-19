@@ -70,6 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--limit", type=int, default=None, help="maximum candles in the history series"
     )
     parser.add_argument("--json", action="store_true", help="print the full JSON snapshot")
+    parser.add_argument(
+        "--jsonl",
+        action="store_true",
+        help="print one compact JSON object per ticker (newline-delimited JSON)",
+    )
     parser.add_argument("--summary", action="store_true", help="print a short digest (default)")
     parser.add_argument(
         "--report",
@@ -181,6 +186,7 @@ def _check_sections(args: argparse.Namespace) -> int | None:
         args.frames is None
         and not args.csv
         and not args.metrics
+        and not args.jsonl
         and (args.report or args.markdown)
     )
     if not reports:
@@ -298,6 +304,8 @@ async def _run_history(args: argparse.Namespace) -> int:
         print(rows_to_csv(rows), end="")
     elif args.metrics:
         print(json.dumps(jsonify(history_flat_metrics(result)), indent=2, default=str))
+    elif args.jsonl:
+        print(result.to_json(indent=None))
     elif args.report:
         try:
             print(_with_sections(render_history_report, result, args.sections))
@@ -355,6 +363,10 @@ async def _run(args: argparse.Namespace) -> int:
         # bare-object shape so existing one-shot pipelines keep parsing unchanged.
         rows = [jsonify(flat_metrics(snap)) for snap in snapshots]
         print(json.dumps(rows if len(rows) > 1 else rows[0], indent=2, default=str))
+    elif args.jsonl:
+        # One compact object per line, with no batch banners, so a watchlist streams.
+        for snap in snapshots:
+            print(snap.to_json(indent=None))
     elif args.report:
         for snap in snapshots:
             _banner(snap, len(snapshots))

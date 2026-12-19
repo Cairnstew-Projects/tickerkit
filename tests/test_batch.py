@@ -553,6 +553,64 @@ class TestCommandLine:
         assert rows[0]["price"] == "100.0"
         assert "=====" not in out
 
+    def test_jsonl_emits_one_json_object_per_snapshot(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        async def fake(tickers: Any, **_: Any) -> Any:
+            return [
+                TickerSnapshot(
+                    identity=Identity(symbol=str(t), name=str(t)),
+                    market=Market(quote_currency="USD", consensus_price=100.0),
+                    data_quality=DataQuality(),
+                    query=str(t),
+                )
+                for t in tickers
+            ]
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        assert cli.main(["BTC", "ETH", "--jsonl"]) == 0
+        out = capsys.readouterr().out
+        lines = out.splitlines()
+        assert len(lines) == 2
+        docs = [json.loads(line) for line in lines]
+        assert [doc["identity"]["symbol"] for doc in docs] == ["BTC", "ETH"]
+        assert "=====" not in out
+
+    def test_history_jsonl_emits_one_compact_object(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=HistoryRequest(timeframe="1d"),
+            data_quality=DataQuality(),
+            series=(
+                HistorySeries(
+                    source="ccxt:binance",
+                    symbol="BTC",
+                    timeframe="1d",
+                    quote_currency="USD",
+                    candles=(
+                        HistoryCandle(
+                            timestamp=datetime(2024, 1, 1, tzinfo=UTC), close=100.0
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            return result
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_history", fake)
+        assert cli.main(["BTC", "--history", "--jsonl"]) == 0
+        lines = capsys.readouterr().out.splitlines()
+        assert len(lines) == 1
+        assert json.loads(lines[0])["identity"]["symbol"] == "BTC"
+
     def test_history_csv_emits_consensus_candles(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:

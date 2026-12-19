@@ -825,6 +825,7 @@ module — every adapter here does.
 ```console
 tickerkit BTC                          # short digest
 tickerkit BTC --json                   # full JSON snapshot
+tickerkit BTC ETH --jsonl              # one compact JSON snapshot per line (NDJSON)
 tickerkit BTC --report                 # full human-readable report
 tickerkit BTC --markdown               # the report as a fenced markdown block
 tickerkit BTC --report --sections summary,quality  # choose report sections
@@ -840,6 +841,7 @@ tickerkit BTC ETH --concurrency 2      # be gentler on sockets; same requests/mi
 tickerkit BTC --history --timeframe 1d --start 2017-01-01 --end 2024-01-01
 tickerkit BTC --history --report       # full history report (sources + consensus + quality)
 tickerkit BTC --history --metrics      # one flat history row with completeness flags
+tickerkit BTC --history --jsonl        # one compact JSON history object on a single line
 tickerkit BTC --history --csv          # consensus candles as CSV (or every source candle)
 tickerkit BTC --history --frames       # history + consensus DataFrames
 tickerkit cache stats                  # disk-cache size / bounds / expiry (prune, vacuum, clear)
