@@ -10,8 +10,10 @@ usage API before it starts.
 |---|---|---|
 | `ci.yml` | push, pull request | ruff, offline pytest, wheel + sdist |
 | `publish.yml` | `v*` tag | version check and PyPI Trusted Publishing |
-| `opencode-ci.yml` | issues, PRs, push, daily + watcher schedules, manual | one call to `opencode-defaults.yml` applying every builtin and watcher |
-| `upstream-setup.yml` | manual | upstream labels, diagnostics, and watcher dispatch |
+| `opencode-ci.yml` | issues, PRs, push, manual | one call to `opencode-defaults.yml` for issue/PR automation, push gate, and manual tasks |
+| `opencode-scheduled.yml` | daily schedule, manual | explicit `schedule-group: day` call to `opencode-defaults.yml` (implement/feature, harden/verify, weekly docs) |
+| `upstream-receive.yml`, `release-digest.yml` | repo-connect `repository_dispatch` | apply upstream issue changes and release digests locally |
+| `upstream-setup.yml` | manual | upstream labels and diagnostics |
 
 `opencode-ci.yml` calls
 [`Cairnstew-Projects/opencode-ci/.github/workflows/opencode-defaults.yml@main`](https://github.com/Cairnstew-Projects/opencode-ci/blob/main/docs/defaults.md)
@@ -26,16 +28,16 @@ per-action workflow files.
 | implement (`feature`) | daily schedule (or manual) | recommends and implements one small feature PR using `prompts/feature.md` |
 | harden + verify | daily schedule on the anchored every-other-day cadence (or manual) | scheduled runs open a PR for review (manual defaults to plan) |
 | docs | daily schedule on Tuesdays UTC (or manual) | documentation drift PR |
-| failure sweep + `ci-review` | daily schedule | reads failed runs and files/updates issues; budget-gated read-only review |
-| upstream watcher | watcher schedule (every 30 min) or manual | polls filed upstream issues and restarts paused issue work |
+| failure sweep + `ci-review` | manual dispatch (or repository-owned opt-in schedule) | reads failed runs and files/updates issues; budget-gated read-only review |
+| upstream fallback poll | manual | polls filed upstream issues for missed/third-party events and restarts paused issue work |
 | gate | push to `main`, manual | budget check only, no model spend |
 | manual tasks | dispatch only | `triage`, `review`, `fix-ci` |
 
-Schedules (UTC): daily `23 19 * * *`, watcher `13,43 * * * *`, docs day
+Schedules (UTC): `opencode-scheduled.yml` daily `23 19 * * *`, docs day
 Tuesday, harden anchor `2026-12-11`. The slots are spread against the other
-opencode-ci repositories so scheduled runs do not overlap. `sweep` stays
-disabled here (`enable-sweep: false`); only the control repository holds the App
-token needed for upstream sweep.
+opencode-ci repositories so scheduled runs do not overlap. Upstream issue
+changes and release digests arrive through repo-connect receivers; the watcher
+poll and failure sweep are manual fallbacks/opt-ins.
 
 ## Configuration
 
@@ -86,11 +88,9 @@ PAT scoped to this repository with `Contents: Read and write` and `Pull
 requests: Read and write` — it is preferred over the App token in the fallback
 order.
 
-Feature and harden PRs are still reviewed through `workflow_dispatch` (the
-defaults builtins dispatch `opencode-ci.yml` with `task=pr-review`); the
-`pull_request` path skips both bot actors, which also keeps the pr-review
-fix-push from re-triggering itself. Those dispatches run on `main`, so the
-approval policy does not apply to them.
+Feature and harden PRs are reviewed by the PR-review builtin; the generating
+workflow also dispatches `opencode-ci.yml` with `task=pr-review` from `main`,
+so the review runs without depending on the PR event.
 
 Legacy pushes from before this change still show as failed runs; the approval
 annotation ("This workflow run required approval but was not approved before it
