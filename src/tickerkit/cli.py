@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 from typing import Any
 
@@ -42,6 +43,17 @@ def _section_list(value: str) -> tuple[str, ...]:
     if not names:
         raise argparse.ArgumentTypeError("give at least one section name")
     return names
+
+
+def _positive_float(value: str) -> float:
+    """Parse a finite, strictly positive float for CLI options like ``--timeout``."""
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("must be a finite number greater than 0")
+    return parsed
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -129,6 +141,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--stale-seconds", type=float, default=None, help="staleness threshold, seconds"
     )
+    parser.add_argument(
+        "--timeout",
+        type=_positive_float,
+        default=None,
+        metavar="SECONDS",
+        help="per-request HTTP timeout in seconds (default 15, or TICKERKIT_HTTP_TIMEOUT)",
+    )
     parser.add_argument("--no-cache", action="store_true", help="bypass the TTL cache")
     parser.add_argument(
         "--concurrency",
@@ -151,6 +170,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _config_from_args(args: argparse.Namespace) -> Config:
+    """Environment config plus the CLI flags that override it."""
+    config = Config.from_env()
+    overrides: dict[str, object] = {}
+    if args.no_cache:
+        overrides["cache_enabled"] = False
+    if args.timeout is not None:
+        overrides["http_timeout"] = args.timeout
+    return config.with_overrides(**overrides) if overrides else config
+
+
 async def _fetch(args: argparse.Namespace) -> list[TickerSnapshot]:
     """Every requested ticker, fetched as one concurrent batch.
 
@@ -158,9 +188,7 @@ async def _fetch(args: argparse.Namespace) -> list[TickerSnapshot]:
     pool and a single rate limiter per provider, so the upstream sees the same
     requests-per-minute no matter how many tickers were asked for.
     """
-    config = Config.from_env()
-    if args.no_cache:
-        config = config.with_overrides(cache_enabled=False)
+    config = _config_from_args(args)
     return await aget_tickers(
         args.ticker, config=config, concurrency=args.concurrency, **_overrides(args)
     )
@@ -285,9 +313,7 @@ async def _run_history(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    config = Config.from_env()
-    if args.no_cache:
-        config = config.with_overrides(cache_enabled=False)
+    config = _config_from_args(args)
     result: HistoryResult = await aget_history(
         args.ticker[0],
         config=config,

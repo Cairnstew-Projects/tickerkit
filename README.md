@@ -835,6 +835,7 @@ tickerkit BTC --fail-on-degraded       # exit 1 unless status == "ok" (for CI/pi
 tickerkit ETH --frames ohlcv venues    # DataFrame views
 tickerkit SOL --show-errors            # tolerated errors, missing data, ambiguities
 tickerkit BTC --exchanges kraken --quote EUR
+tickerkit BTC --timeout 30             # per-request HTTP timeout in seconds
 tickerkit BTC ETH SOL                  # a whole watchlist, fetched concurrently
 tickerkit BTC ETH SOL --metrics        # one flat JSON row per asset (an array)
 tickerkit BTC ETH --concurrency 2      # be gentler on sockets; same requests/minute
