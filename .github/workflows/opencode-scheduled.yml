@@ -3,7 +3,7 @@ name: opencode scheduled
 # Explicit daily schedule for this repository's productive model work
 # (implement/feature, harden/verify and weekly docs). The schedule is visible
 # in this repository-owned file and calls the defaults router with fixed
-# explicit task/mode inputs; the event caller opencode-ci.yml has no crons.
+# explicit schedule-group/mode inputs; the event caller opencode-ci.yml has no crons.
 # See opencode-ci docs/runbook.md for the explicit-schedule allowlist.
 
 on:
@@ -27,7 +27,7 @@ jobs:
     uses: Cairnstew-Projects/opencode-ci/.github/workflows/opencode-defaults.yml@main
     secrets: inherit
     with:
-      task: daily
+      schedule-group: day
       mode: apply
       enable-implement: true
       implement-template: "feature"
