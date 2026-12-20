@@ -8,6 +8,15 @@
           "outcome": "pending"
         }
       ]
+    },
+    "pr-24": {
+      "attempts": [
+        {
+          "issue": 24,
+          "at": "2026-12-20T22:43:05.388703074Z",
+          "outcome": "pending"
+        }
+      ]
     }
   },
   "events": [
@@ -15,6 +24,12 @@
       "type": "attempt",
       "fingerprint": "flow-feature",
       "at": "2026-12-20T22:36:22.429188536Z"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "pr-24",
+      "issue": 24,
+      "at": "2026-12-20T22:43:05.388703074Z"
     }
   ]
 }
