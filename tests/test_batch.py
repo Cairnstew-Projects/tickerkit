@@ -526,6 +526,66 @@ class TestCommandLine:
         assert seen["concurrency"] == 3
         capsys.readouterr()
 
+    def test_timeout_flag_overrides_snapshot_http_timeout(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from tickerkit import cli
+
+        seen: dict[str, Any] = {}
+
+        async def fake(tickers: Any, **kwargs: Any) -> Any:
+            seen["config"] = kwargs["config"]
+            return []
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        assert cli.main(["BTC", "--timeout", "2.5"]) == 0
+        assert seen["config"].http_timeout == 2.5
+        capsys.readouterr()
+
+    def test_timeout_flag_overrides_history_http_timeout(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from tickerkit import cli
+
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=HistoryRequest(timeframe="1d"),
+            data_quality=DataQuality(),
+            series=(
+                HistorySeries(
+                    source="ccxt:binance",
+                    symbol="BTC",
+                    timeframe="1d",
+                    quote_currency="USD",
+                    candles=(
+                        HistoryCandle(
+                            timestamp=datetime(2024, 1, 1, tzinfo=UTC), close=100.0
+                        ),
+                    ),
+                ),
+            ),
+        )
+        seen: dict[str, Any] = {}
+
+        async def fake(*_: Any, **kwargs: Any) -> Any:
+            seen["config"] = kwargs["config"]
+            return result
+
+        monkeypatch.setattr(cli, "aget_history", fake)
+        assert cli.main(["BTC", "--history", "--timeout", "2.5"]) == 0
+        assert seen["config"].http_timeout == 2.5
+        capsys.readouterr()
+
+    @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+    def test_timeout_flag_rejects_non_positive_or_non_finite_values(
+        self, value: str
+    ) -> None:
+        from tickerkit import cli
+
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main(["BTC", "--timeout", value])
+        assert exc_info.value.code == 2
+
     def test_metrics_is_a_bare_object_for_one_ticker(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
