@@ -1,43 +1,5 @@
 {
   "v": 1,
-  "fingerprints": {
-    "pr-23": {
-      "attempts": [
-        {
-          "issue": 23,
-          "at": "2026-12-20T21:19:01.832291656Z",
-          "outcome": "pending"
-        },
-        {
-          "issue": 23,
-          "at": "2026-12-20T21:28:02.408453552Z",
-          "outcome": "merged",
-          "sha": "6286556e366e3916cd8e1d89bc337a83f75b1f20",
-          "ci": "green"
-        }
-      ]
-    }
-  },
-  "events": [
-    {
-      "type": "attempt",
-      "fingerprint": "pr-23",
-      "issue": 23,
-      "at": "2026-12-20T21:19:01.832291656Z"
-    },
-    {
-      "type": "attempt",
-      "fingerprint": "pr-23",
-      "issue": 23,
-      "at": "2026-12-20T21:28:02.408453552Z"
-    },
-    {
-      "type": "merge",
-      "fingerprint": "pr-23",
-      "issue": 23,
-      "at": "2026-12-20T21:35:51.071460114Z",
-      "sha": "6286556e366e3916cd8e1d89bc337a83f75b1f20",
-      "ci": "green"
-    }
-  ]
+  "fingerprints": {},
+  "events": []
 }
