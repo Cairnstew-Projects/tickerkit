@@ -73,6 +73,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeframe", default="1d", help="history interval, e.g. 1h, 4h, 1d, 1w (default 1d)"
     )
     parser.add_argument(
+        "--derivatives",
+        action="store_true",
+        help=(
+            "with --history, also fetch per-interval funding-rate, funding-interval "
+            "and open-interest history"
+        ),
+    )
+    parser.add_argument(
         "--start", default=None, help="history window start (ISO-8601 date or epoch seconds)"
     )
     parser.add_argument(
@@ -321,6 +329,7 @@ async def _run_history(args: argparse.Namespace) -> int:
         start=args.start,
         end=args.end,
         limit=args.limit,
+        include_derivatives=args.derivatives,
         **_overrides(args),
     )
 
@@ -329,6 +338,8 @@ async def _run_history(args: argparse.Namespace) -> int:
     elif args.csv:
         records = history_to_records(result)
         rows = records["consensus"] or records["history"]
+        if records.get("derivatives"):
+            rows = [*rows, *records["derivatives"]]
         print(rows_to_csv(rows), end="")
     elif args.metrics:
         print(json.dumps(jsonify(history_flat_metrics(result)), indent=2, default=str))

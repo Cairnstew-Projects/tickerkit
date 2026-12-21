@@ -32,6 +32,7 @@ from ..models import (
     Provenance,
     ProviderError,
     RateLimitInfo,
+    SkippedProvider,
     Trade,
     VenueTicker,
     utcnow,
@@ -96,6 +97,9 @@ class ProviderContext:
     #: Structural problems noticed while parsing a response (bad bars, crossed quotes).
     #: Merged into ``DataQuality.discrepancies`` by the orchestrator.
     discrepancies: list[Discrepancy] = field(default_factory=list)
+    #: Optional sub-capabilities this provider could not serve (e.g. an exchange with no
+    #: historical funding feed). Merged into ``DataQuality.providers_skipped``.
+    skipped: list[SkippedProvider] = field(default_factory=list)
 
     def record(self, key: str, provenance: Provenance) -> None:
         """Record provenance for a field group."""
@@ -104,6 +108,10 @@ class ProviderContext:
     def note_missing(self, field_name: str, reason: str) -> None:
         """Explain a ``None`` so it is never mistaken for a real zero."""
         self.missing.append(MissingField(field=field_name, reason=reason))
+
+    def note_skipped(self, provider: str, reason: str) -> None:
+        """Record a capability that is unsupported rather than broken."""
+        self.skipped.append(SkippedProvider(provider=provider, reason=reason))
 
     def note_discrepancy(
         self,
@@ -199,6 +207,10 @@ class Provider:
     #: Capabilities this provider implements. Subclasses must narrow this.
     supports: ClassVar[frozenset[Capability]] = frozenset()
 
+    #: Whether :meth:`fetch_derivatives_history` is implemented. Providers without a
+    #: derivatives history feed are recorded as skipped when the option is requested.
+    supports_derivatives_history: ClassVar[bool] = False
+
     def __init__(self, context: ProviderContext) -> None:
         self.ctx = context
 
@@ -242,6 +254,18 @@ class Provider:
         so a provider may paginate and spend many upstream calls. Each returned series
         must carry a :class:`~tickerkit.models.HistoryCoverage` built with
         ``tickerkit.history.build_coverage`` so truncation is never silent.
+        """
+        return ()
+
+    async def fetch_derivatives_history(
+        self, asset: ResolvedAsset, request: HistoryRequest
+    ) -> tuple[HistorySeries, ...]:
+        """Optional per-interval derivatives series for :meth:`get_history`.
+
+        Returns :class:`~tickerkit.models.HistorySeries` values whose ``kind`` is one of
+        :data:`~tickerkit.models.DERIVATIVE_HISTORY_KINDS`. Providers that do not set
+        ``supports_derivatives_history`` are skipped and noted rather than failing the
+        ordinary price history request.
         """
         return ()
 

@@ -66,7 +66,7 @@ from ..normalise import (
     spread_from,
 )
 from ..resolve import MarketRef, ResolvedAsset
-from .base import Provider, provenance_for
+from .base import Provider, classify_error, provenance_for
 
 #: Maps a ccxt ``has`` key to the snapshot field it would populate, for reporting.
 _CAP_FIELD: dict[str, str] = {
@@ -108,6 +108,8 @@ class CcxtProvider(Provider):
             Capability.DERIVATIVES,
         }
     )
+
+    supports_derivatives_history = True
 
     def __init__(self, context: Any) -> None:
         super().__init__(context)
@@ -764,6 +766,356 @@ class CcxtProvider(Provider):
             provenance=prov,
         )
 
+    # -- derivatives history ----------------------------------------------------------
+
+    async def fetch_derivatives_history(
+        self, asset: ResolvedAsset, request: HistoryRequest
+    ) -> tuple[HistorySeries, ...]:
+        """Per-interval funding-rate/funding-interval/open-interest history.
+
+        Walks the perpetual market's historical funding-rate and open-interest endpoints
+        using the same pagination ceiling and coverage accounting as OHLCV history. An
+        exchange that does not advertise one of these feeds is recorded as skipped, so a
+        venue missing derivatives history never sinks the price history result.
+        """
+        results = await asyncio.gather(
+            *(
+                self._fetch_derivatives_history_one(eid, asset, request)
+                for eid in self.ctx.config.perp_exchanges
+            ),
+            return_exceptions=True,
+        )
+        out: list[HistorySeries] = []
+        for exchange_id, result in zip(
+            self.ctx.config.perp_exchanges, results, strict=True
+        ):
+            if isinstance(result, BaseException):
+                if classify_error(result) == "unsupported":
+                    self.ctx.note_skipped(
+                        f"ccxt:{exchange_id}",
+                        str(result) or "derivatives history not supported",
+                    )
+                else:
+                    self.ctx.note_error(self.name, Capability.HISTORY, result)
+                continue
+            if result:
+                out.extend(result)
+        return tuple(out)
+
+    async def _fetch_derivatives_history_one(
+        self, exchange_id: str, asset: ResolvedAsset, request: HistoryRequest
+    ) -> tuple[HistorySeries, ...]:
+        market = self._deriv_for(asset, exchange_id)
+        if market is None:
+            self.ctx.note_skipped(
+                f"ccxt:{exchange_id}",
+                f"no derivative market for {asset.symbol}; derivatives history skipped",
+            )
+            return ()
+        exchange = await self._load_markets(exchange_id)
+        interval = interval_seconds(request.timeframe)
+        if interval is None:
+            raise UnsupportedCapability(f"unsupported timeframe {request.timeframe!r}")
+
+        market_meta: dict[str, Any] = {}
+        markets = getattr(exchange, "markets", None)
+        if isinstance(markets, dict):
+            meta = cast("dict[str, Any]", markets).get(market.symbol)
+            if isinstance(meta, dict):
+                market_meta = cast("dict[str, Any]", meta)
+        contract_size = finite(market_meta.get("contractSize")) or 1.0
+        end_ms = _epoch_ms(request.end)
+        if end_ms is None:
+            end_ms = int(utcnow().timestamp() * 1000)
+        start_ms = _epoch_ms(request.start)
+        max_calls = max(1, self.ctx.config.history_max_calls)
+
+        out: list[HistorySeries] = []
+        if self._supports(exchange, "fetchFundingRateHistory"):
+            try:
+                out.extend(
+                    await self._funding_history_series(
+                        exchange,
+                        exchange_id,
+                        market,
+                        request,
+                        start_ms=start_ms,
+                        end_ms=end_ms,
+                        max_calls=max_calls,
+                    )
+                )
+            except Exception as exc:
+                if classify_error(exc) == "unsupported":
+                    self.ctx.note_skipped(
+                        f"ccxt:{exchange_id}:funding_rate_history",
+                        str(exc) or "fetchFundingRateHistory not supported",
+                    )
+                else:
+                    self.ctx.note_error(self.name, Capability.HISTORY, exc)
+        else:
+            self.ctx.note_skipped(
+                f"ccxt:{exchange_id}:funding_rate_history",
+                f"{exchange_id} does not support fetchFundingRateHistory",
+            )
+
+        if self._supports(exchange, "fetchOpenInterestHistory"):
+            try:
+                out.extend(
+                    await self._open_interest_history_series(
+                        exchange,
+                        exchange_id,
+                        market,
+                        request,
+                        interval=interval,
+                        start_ms=start_ms,
+                        end_ms=end_ms,
+                        max_calls=max_calls,
+                        contract_size=contract_size,
+                    )
+                )
+            except Exception as exc:
+                if classify_error(exc) == "unsupported":
+                    self.ctx.note_skipped(
+                        f"ccxt:{exchange_id}:open_interest_history",
+                        str(exc) or "fetchOpenInterestHistory not supported",
+                    )
+                else:
+                    self.ctx.note_error(self.name, Capability.HISTORY, exc)
+        else:
+            self.ctx.note_skipped(
+                f"ccxt:{exchange_id}:open_interest_history",
+                f"{exchange_id} does not support fetchOpenInterestHistory",
+            )
+        return tuple(out)
+
+    async def _funding_history_series(
+        self,
+        exchange: Any,
+        exchange_id: str,
+        market: MarketRef,
+        request: HistoryRequest,
+        *,
+        start_ms: int | None,
+        end_ms: int,
+        max_calls: int,
+    ) -> list[HistorySeries]:
+        page_limit = _deriv_page_limit(exchange, "fetchFundingRateHistory", 1000)
+
+        async def fetch(since: int | None, limit: int) -> list[dict[str, Any]]:
+            rows = await exchange.fetch_funding_rate_history(
+                market.symbol, since=since, limit=limit
+            )
+            return cast("list[dict[str, Any]]", rows)
+
+        if start_ms is None:
+            raw = await fetch(None, page_limit)
+            calls, truncated = 1, False
+        else:
+            raw, calls, truncated = await _paginate_records(
+                fetch,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                page_limit=page_limit,
+                max_calls=max_calls,
+                step_ms=1,
+            )
+        rate_candles: list[HistoryCandle] = []
+        interval_candles: list[HistoryCandle] = []
+        for record in raw:
+            timestamp = _record_timestamp(record)
+            if timestamp is None:
+                continue
+            rate = finite(record.get("fundingRate"))
+            if rate is not None:
+                rate_candles.append(HistoryCandle(timestamp=timestamp, close=rate))
+            interval_hours = _funding_interval_hours(record)
+            if interval_hours is not None:
+                interval_candles.append(
+                    HistoryCandle(timestamp=timestamp, close=interval_hours)
+                )
+
+        out: list[HistorySeries] = []
+        note = f"walk stopped after {calls} page(s)" if truncated else None
+        for kind, candles in (
+            ("funding_rate", rate_candles),
+            ("funding_interval_hours", interval_candles),
+        ):
+            ordered = normalise_candles(candles, request, align=True)
+            if not ordered:
+                continue
+            coverage = build_coverage(
+                [c.timestamp for c in ordered],
+                request,
+                calls=calls,
+                truncated=truncated,
+                note=note,
+            )
+            out.append(
+                self._derivative_series(
+                    exchange=exchange,
+                    exchange_id=exchange_id,
+                    market=market,
+                    request=request,
+                    kind=kind,
+                    candles=ordered,
+                    coverage=coverage,
+                )
+            )
+        if not any(series.kind == "funding_interval_hours" for series in out):
+            self.ctx.note_missing(
+                f"history.derivatives.funding_interval_hours.ccxt:{exchange_id}",
+                f"{exchange_id} funding-rate history does not publish a funding interval",
+            )
+        if not out:
+            self.ctx.note_missing(
+                f"history.derivatives.ccxt:{exchange_id}",
+                f"{exchange_id} returned no funding-rate history for this window",
+            )
+        return out
+
+    async def _open_interest_history_series(
+        self,
+        exchange: Any,
+        exchange_id: str,
+        market: MarketRef,
+        request: HistoryRequest,
+        *,
+        interval: int,
+        start_ms: int | None,
+        end_ms: int,
+        max_calls: int,
+        contract_size: float,
+    ) -> list[HistorySeries]:
+        page_limit = _deriv_page_limit(
+            exchange,
+            "fetchOpenInterestHistory",
+            500,
+            request_limit=request.limit,
+        )
+
+        async def fetch(since: int | None, limit: int) -> list[dict[str, Any]]:
+            rows = await exchange.fetch_open_interest_history(
+                market.symbol,
+                request.timeframe,
+                since=since,
+                limit=limit,
+            )
+            return cast("list[dict[str, Any]]", rows)
+
+        if start_ms is None:
+            raw = await fetch(None, page_limit)
+            calls, truncated = 1, False
+        else:
+            raw, calls, truncated = await _paginate_records(
+                fetch,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                page_limit=page_limit,
+                max_calls=max_calls,
+                step_ms=interval * 1000,
+            )
+        contracts: list[HistoryCandle] = []
+        bases: list[HistoryCandle] = []
+        quotes: list[HistoryCandle] = []
+        inverse = False
+        for record in raw:
+            timestamp = _record_timestamp(record)
+            if timestamp is None:
+                continue
+            amount = finite(record.get("openInterestAmount"))
+            if amount is None:
+                amount = finite(record.get("openInterest"))
+            value = finite(record.get("openInterestValue"))
+            if value is None:
+                value = finite(record.get("quoteVolume"))
+            base = finite(record.get("openInterestBase"))
+            if amount is not None:
+                contracts.append(HistoryCandle(timestamp=timestamp, close=amount))
+                if base is None:
+                    if contract_size >= 1000:
+                        inverse = True
+                    else:
+                        base = amount * contract_size
+            if base is not None:
+                bases.append(HistoryCandle(timestamp=timestamp, close=base))
+            if value is not None:
+                quotes.append(HistoryCandle(timestamp=timestamp, close=value))
+
+        out: list[HistorySeries] = []
+        note = f"walk stopped after {calls} page(s)" if truncated else None
+        for kind, candles in (
+            ("open_interest_contracts", contracts),
+            ("open_interest_base", bases),
+            ("open_interest_quote", quotes),
+        ):
+            ordered = normalise_candles(candles, request, align=True)
+            if not ordered:
+                continue
+            coverage = build_coverage(
+                [c.timestamp for c in ordered],
+                request,
+                calls=calls,
+                truncated=truncated,
+                note=note,
+            )
+            out.append(
+                self._derivative_series(
+                    exchange=exchange,
+                    exchange_id=exchange_id,
+                    market=market,
+                    request=request,
+                    kind=kind,
+                    candles=ordered,
+                    coverage=coverage,
+                )
+            )
+        if inverse:
+            self.ctx.note_missing(
+                f"history.derivatives.open_interest_base.ccxt:{exchange_id}",
+                f"contractSize={contract_size} indicates an inverse contract; "
+                "open-interest base history was not converted to avoid wrong units",
+            )
+        if not out:
+            self.ctx.note_missing(
+                f"history.derivatives.ccxt:{exchange_id}",
+                f"{exchange_id} returned no open-interest history for this window",
+            )
+        return out
+
+    def _derivative_series(
+        self,
+        *,
+        exchange: Any,
+        exchange_id: str,
+        market: MarketRef,
+        request: HistoryRequest,
+        kind: str,
+        candles: tuple[HistoryCandle, ...],
+        coverage: Any,
+    ) -> HistorySeries:
+        prov = provenance_for(
+            source=f"ccxt:{exchange_id}:{kind}",
+            capability=Capability.HISTORY,
+            exchange_timestamp=candles[-1].timestamp if candles else None,
+            url=_exchange_url(exchange),
+            notes=(
+                f"timeframe={request.timeframe}",
+                f"calls={coverage.calls}",
+                *self._quote_note(market),
+            ),
+        )
+        self.ctx.record(f"history:{exchange_id}:{kind}:{request.timeframe}", prov)
+        return HistorySeries(
+            source=f"ccxt:{exchange_id}",
+            symbol=market.symbol,
+            timeframe=request.timeframe,
+            quote_currency=market.quote_currency,
+            kind=kind,
+            candles=candles,
+            coverage=coverage,
+            provenance=prov,
+        )
+
     # -- derivatives ------------------------------------------------------------------
 
     async def fetch_derivatives(self, asset: ResolvedAsset) -> tuple[DerivativesData, ...]:
@@ -965,7 +1317,23 @@ def _funding_interval_hours(raw: dict[str, Any]) -> float | None:
     parsed = _parse_interval(raw.get("interval"))
     if parsed is not None:
         return parsed
-    return _parse_interval(raw.get("fundingInterval"))
+    info = raw.get("info")
+    if isinstance(info, dict):
+        entries = cast("dict[str, Any]", info)
+        for key in (
+            "interval",
+            "fundingIntervalHours",
+            "fundingInterval",
+            "funding_interval_hours",
+        ):
+            parsed = _parse_interval(entries.get(key))
+            if parsed is not None:
+                return parsed
+    for key in ("fundingIntervalHours", "fundingInterval", "funding_interval_hours"):
+        parsed = _parse_interval(raw.get(key))
+        if parsed is not None:
+            return parsed
+    return None
 
 
 def _rank_markets(
@@ -1144,6 +1512,112 @@ def _exchange_max_limit(exchange: Any) -> int:
 def _epoch_ms(value: Any) -> int | None:
     """Aware-UTC datetime to epoch milliseconds, or ``None``."""
     return int(as_utc(value).timestamp() * 1000) if value is not None else None
+
+
+RecordFetcher = Callable[[int | None, int], Awaitable[list[dict[str, Any]]]]
+
+
+async def _paginate_records(
+    fetch: RecordFetcher,
+    *,
+    start_ms: int,
+    end_ms: int,
+    page_limit: int,
+    max_calls: int,
+    step_ms: int,
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """Walk a timestamped-record endpoint forward from ``start_ms`` until ``end_ms``.
+
+    Mirrors :func:`_paginate_ohlcv`, but for ccxt's funding-rate/open-interest history
+    rows (dicts with a millisecond ``timestamp``). Returns ``(rows, calls, truncated)``;
+    ``truncated`` is true only when the call ceiling stopped the walk before the window
+    was covered. A venue that ignores ``since`` and repeats the same page stops cleanly.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    calls = 0
+    truncated = False
+    cursor: int | None = start_ms
+    while calls < max_calls:
+        page = await fetch(cursor, page_limit)
+        calls += 1
+        if not page:
+            break
+        newest: int | None = None
+        added = False
+        for row in page:
+            timestamp = _record_timestamp_ms(row)
+            if timestamp is None:
+                continue
+            newest = timestamp if newest is None else max(newest, timestamp)
+            if timestamp not in seen:
+                seen.add(timestamp)
+                rows.append(row)
+                added = True
+        if not added or newest is None:
+            break
+        next_cursor = newest + max(1, step_ms)
+        if next_cursor > end_ms:
+            break
+        cursor = next_cursor
+    else:
+        truncated = True
+    return rows, calls, truncated
+
+
+def _record_timestamp_ms(record: dict[str, Any]) -> int | None:
+    """Millisecond timestamp from a ccxt unified record, falling back to raw ``info``."""
+    for value in (record.get("timestamp"),):
+        parsed = _ms_value(value)
+        if parsed is not None:
+            return parsed
+    info = record.get("info")
+    if isinstance(info, dict):
+        entries = cast("dict[str, Any]", info)
+        for key in ("fundingTime", "timestamp", "time"):
+            parsed = _ms_value(entries.get(key))
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _ms_value(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(float(value))
+        except ValueError:
+            return None
+    return None
+
+
+def _record_timestamp(record: dict[str, Any]) -> datetime | None:
+    timestamp = _record_timestamp_ms(record)
+    return epoch_ms_to_utc(timestamp) if timestamp is not None else None
+
+
+def _deriv_page_limit(
+    exchange: Any,
+    key: str,
+    default: int,
+    *,
+    request_limit: int | None = None,
+) -> int:
+    """Per-page ceiling advertised under ``exchange.options[key]['maxLimit']``."""
+    limit = default
+    options = getattr(exchange, "options", None)
+    if isinstance(options, dict):
+        entry = cast("dict[str, Any]", options).get(key)
+        if isinstance(entry, dict):
+            advertised = cast("dict[str, Any]", entry).get("maxLimit")
+            if isinstance(advertised, int) and advertised > 0:
+                limit = advertised
+    if request_limit is not None and request_limit > 0:
+        limit = min(limit, request_limit)
+    return limit
 
 
 __all__ = ["DEPTH_BANDS", "CcxtProvider"]

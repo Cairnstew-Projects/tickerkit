@@ -540,3 +540,371 @@ class TestHistoryOrchestration:
         assert result.asset_metadata.fdv is None
         missing = {m.field for m in result.data_quality.missing}
         assert {"history.market_cap", "history.fdv"} <= missing
+
+
+# --------------------------------------------------------------------------- derivatives history
+
+
+class _FakeDerivativesExchange:
+    """Minimal ccxt exchange serving paginated funding-rate and open-interest history."""
+
+    def __init__(
+        self,
+        funding_rows: list[dict[str, object]],
+        oi_rows: list[dict[str, object]],
+        *,
+        has_funding: bool = True,
+        has_oi: bool = True,
+        contract_size: float = 2.0,
+    ) -> None:
+        self.funding_rows = funding_rows
+        self.oi_rows = oi_rows
+        self.has = {
+            "fetchFundingRateHistory": has_funding,
+            "fetchOpenInterestHistory": has_oi,
+            "swap": True,
+            "future": True,
+        }
+        self.markets = {
+            "BTC/USDT:USDT": {
+                "base": "BTC",
+                "quote": "USDT",
+                "type": "swap",
+                "active": True,
+                "contractSize": contract_size,
+            }
+        }
+        self.options = {
+            "fetchFundingRateHistory": {"maxLimit": 2},
+            "fetchOpenInterestHistory": {"maxLimit": 2},
+        }
+        self.urls = {"api": {"public": "https://deriv.example.test"}}
+        self.funding_calls: list[int | None] = []
+        self.oi_calls: list[int | None] = []
+
+    async def load_markets(self) -> dict[str, dict[str, object]]:
+        return self.markets
+
+    async def fetch_funding_rate_history(
+        self,
+        symbol: str,
+        since: int | None = None,
+        limit: int | None = None,
+        **_: object,
+    ) -> list[dict[str, object]]:
+        self.funding_calls.append(since)
+        rows = self.funding_rows
+        if since is not None:
+            rows = [row for row in rows if int(row["timestamp"]) >= since]
+        return rows[: limit or len(rows)]
+
+    async def fetch_open_interest_history(
+        self,
+        symbol: str,
+        timeframe: str = "1h",
+        since: int | None = None,
+        limit: int | None = None,
+        **_: object,
+    ) -> list[dict[str, object]]:
+        self.oi_calls.append(since)
+        rows = self.oi_rows
+        if since is not None:
+            rows = [row for row in rows if int(row["timestamp"]) >= since]
+        return rows[: limit or len(rows)]
+
+
+def _deriv_provider(
+    exchange: _FakeDerivativesExchange, *, history_max_calls: int = 25
+) -> tuple[object, ProviderContext, HttpClient]:
+    from tickerkit.providers.ccxt_provider import CcxtProvider
+
+    config = Config(
+        exchanges=("stub",),
+        perp_exchanges=("stub",),
+        cache_enabled=False,
+        max_retries=0,
+        history_max_calls=history_max_calls,
+    )
+    http = HttpClient(config=config)
+    ctx = ProviderContext(config=config, http=http, cache=MemoryCache())
+    provider = CcxtProvider(ctx)
+    provider._exchanges["stub"] = exchange  # bypass real ccxt instantiation
+    return provider, ctx, http
+
+
+def _deriv_asset() -> ResolvedAsset:
+    from tickerkit.resolve import MarketRef
+
+    return ResolvedAsset(
+        query="BTC",
+        symbol="BTC",
+        derivative_markets=(MarketRef("stub", "BTC/USDT:USDT", "USDT", "swap"),),
+    )
+
+
+def _deriv_rows(days: list[int]) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    funding = [
+        {
+            "symbol": "BTC/USDT:USDT",
+            "fundingRate": 0.0001 * day,
+            "interval": "8h",
+            "timestamp": START_MS + (day - 1) * DAY_MS,
+        }
+        for day in days
+    ]
+    oi = [
+        {
+            "symbol": "BTC/USDT:USDT",
+            "openInterestAmount": float(100 * day),
+            "openInterestValue": float(200_000 * day),
+            "timestamp": START_MS + (day - 1) * DAY_MS,
+        }
+        for day in days
+    ]
+    return funding, oi
+
+
+class TestCcxtDerivativesHistory:
+    @pytest.mark.asyncio
+    async def test_paginates_funding_and_open_interest_with_coverage(self) -> None:
+        funding, oi = _deriv_rows([1, 2, 3, 4, 5])
+        exchange = _FakeDerivativesExchange(funding, oi)
+        provider, ctx, http = _deriv_provider(exchange)
+        request = _request(
+            start=datetime(2024, 1, 1, tzinfo=UTC),
+            end=datetime(2024, 1, 5, tzinfo=UTC),
+        )
+
+        series = await provider.fetch_derivatives_history(_deriv_asset(), request)  # type: ignore[attr-defined]
+
+        by_kind = {item.kind: item for item in series}
+        assert set(by_kind) == {
+            "funding_rate",
+            "funding_interval_hours",
+            "open_interest_contracts",
+            "open_interest_base",
+            "open_interest_quote",
+        }
+        assert len(exchange.funding_calls) == 3  # pages of two, two, then one
+        assert len(exchange.oi_calls) == 3
+        assert [c.close for c in by_kind["funding_rate"].candles] == pytest.approx(
+            [0.0001, 0.0002, 0.0003, 0.0004, 0.0005]
+        )
+        assert [c.close for c in by_kind["funding_interval_hours"].candles] == [8.0] * 5
+        # contractSize=2 means base OI is twice the contract count.
+        assert [c.close for c in by_kind["open_interest_contracts"].candles] == [
+            100.0,
+            200.0,
+            300.0,
+            400.0,
+            500.0,
+        ]
+        assert [c.close for c in by_kind["open_interest_base"].candles] == [
+            200.0,
+            400.0,
+            600.0,
+            800.0,
+            1000.0,
+        ]
+        assert [c.close for c in by_kind["open_interest_quote"].candles] == [
+            200_000.0,
+            400_000.0,
+            600_000.0,
+            800_000.0,
+            1_000_000.0,
+        ]
+        for item in series:
+            coverage = item.coverage
+            assert coverage is not None and coverage.complete is True
+            assert coverage.truncated is False
+            assert coverage.calls == 3
+        assert any(key == "history:stub:funding_rate:1d" for key in ctx.provenance)
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    async def test_gap_and_truncation_follow_the_history_coverage_contract(self) -> None:
+        funding, oi = _deriv_rows([1, 2, 4, 5])
+        exchange = _FakeDerivativesExchange(funding, oi)
+        provider, _ctx, http = _deriv_provider(exchange, history_max_calls=2)
+        request = _request(
+            start=datetime(2024, 1, 1, tzinfo=UTC),
+            end=datetime(2024, 1, 8, tzinfo=UTC),
+        )
+
+        series = await provider.fetch_derivatives_history(_deriv_asset(), request)  # type: ignore[attr-defined]
+
+        funding_series = next(item for item in series if item.kind == "funding_rate")
+        coverage = funding_series.coverage
+        assert coverage is not None
+        assert coverage.truncated is True
+        assert coverage.complete is False
+        assert coverage.calls == 2
+        assert len(coverage.gaps) == 1
+        assert coverage.gaps[0].missing == 1
+        assert coverage.missing == 4  # 8 expected intervals, 4 observed
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    async def test_unsupported_exchange_feeds_are_skipped_not_failed(self) -> None:
+        exchange = _FakeDerivativesExchange([], [], has_funding=False, has_oi=False)
+        provider, ctx, http = _deriv_provider(exchange)
+
+        series = await provider.fetch_derivatives_history(  # type: ignore[attr-defined]
+            _deriv_asset(), _request()
+        )
+
+        assert series == ()
+        assert ctx.errors == []
+        reasons = [(item.provider, item.reason) for item in ctx.skipped]
+        assert reasons == [
+            ("ccxt:stub:funding_rate_history", "stub does not support fetchFundingRateHistory"),
+            ("ccxt:stub:open_interest_history", "stub does not support fetchOpenInterestHistory"),
+        ]
+        await http.aclose()
+
+
+class _FakeDerivativesProvider(_FakeHistoryProvider):
+    name = "fakederiv"
+    supports = frozenset({Capability.RESOLVE, Capability.HISTORY})
+    supports_derivatives_history = True
+
+    async def fetch_derivatives_history(
+        self, asset: ResolvedAsset, request: HistoryRequest
+    ) -> tuple[HistorySeries, ...]:
+        funding = HistorySeries(
+            source="fakederiv:btc",
+            symbol="BTC",
+            timeframe=request.timeframe,
+            quote_currency="USD",
+            kind="funding_rate",
+            candles=(
+                HistoryCandle(timestamp=datetime(2024, 1, 1, tzinfo=UTC), close=0.0001),
+                HistoryCandle(timestamp=datetime(2024, 1, 2, tzinfo=UTC), close=0.0002),
+            ),
+            coverage=build_coverage(
+                [datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 2, tzinfo=UTC)],
+                request,
+                calls=2,
+            ),
+            provenance=provenance_for(
+                source="fakederiv:btc:funding_rate",
+                capability=Capability.HISTORY,
+            ),
+        )
+        oi = HistorySeries(
+            source="fakederiv:btc",
+            symbol="BTC",
+            timeframe=request.timeframe,
+            quote_currency="USD",
+            kind="open_interest_quote",
+            candles=(
+                HistoryCandle(timestamp=datetime(2024, 1, 1, tzinfo=UTC), close=1000.0),
+                HistoryCandle(timestamp=datetime(2024, 1, 2, tzinfo=UTC), close=2000.0),
+            ),
+            coverage=build_coverage(
+                [datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 2, tzinfo=UTC)],
+                request,
+                calls=2,
+                truncated=True,
+            ),
+        )
+        return funding, oi
+
+
+class TestDerivativesHistoryOrchestration:
+    @pytest.mark.asyncio
+    async def test_include_derivatives_exposes_series_and_records(self) -> None:
+        from tickerkit.core import TickerKit
+
+        kit = TickerKit(providers=(_FakeDerivativesProvider,), config=Config(cache_ttl=0))
+        result = await kit.get_history("BTC", timeframe="1d", include_derivatives=True)
+
+        assert {s.kind for s in result.derivative_series} == {
+            "funding_rate",
+            "open_interest_quote",
+        }
+        assert result.request.include_derivatives is True
+        assert not any(m.field == "history.derivatives" for m in result.data_quality.missing)
+        payload = result.to_dict()
+        assert payload["request"]["include_derivatives"] is True
+        assert {s["kind"] for s in payload["series"]} == {
+            "ohlcv",
+            "funding_rate",
+            "open_interest_quote",
+        }
+        records = result.to_records()
+        assert len(records["derivatives"]) == 4
+        assert {row["kind"] for row in records["derivatives"]} == {
+            "funding_rate",
+            "open_interest_quote",
+        }
+        frames = result.to_dataframes()
+        assert "derivatives" in frames
+        assert list(frames["derivatives"].columns) == [
+            "source",
+            "symbol",
+            "timeframe",
+            "kind",
+            "value",
+        ]
+        assert HistoryResult.from_dict(payload).derivative_series == result.derivative_series
+
+    @pytest.mark.asyncio
+    async def test_default_history_output_is_unchanged(self) -> None:
+        from tickerkit.core import TickerKit
+
+        kit = TickerKit(providers=(_FakeDerivativesProvider,), config=Config(cache_ttl=0))
+        result = await kit.get_history("BTC", timeframe="1d")
+
+        assert result.series and all(s.kind == "ohlcv" for s in result.series)
+        assert result.derivative_series == ()
+        assert "include_derivatives" not in result.to_dict()["request"]
+        assert set(result.to_records()) == {"history", "consensus"}
+        assert set(result.to_dataframes()) <= {"history", "consensus"}
+
+    @pytest.mark.asyncio
+    async def test_unsupported_provider_is_recorded_as_skipped(self) -> None:
+        from tickerkit.core import TickerKit
+
+        kit = TickerKit(providers=(_FakeHistoryProvider,), config=Config(cache_ttl=0))
+        result = await kit.get_history("BTC", timeframe="1d", include_derivatives=True)
+
+        assert result.series and all(s.kind == "ohlcv" for s in result.series)
+        assert any(
+            item.provider == "fakehist" and "derivatives history not supported" in item.reason
+            for item in result.data_quality.providers_skipped
+        )
+        assert any(m.field == "history.derivatives" for m in result.data_quality.missing)
+        assert result.data_quality.usable is True
+
+
+class TestDerivativesHistoryCli:
+    def test_cli_flag_passes_include_derivatives_and_csv_exposes_rows(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        import asyncio
+        import csv
+        import io
+
+        import tickerkit
+        from tickerkit import cli
+
+        kit = tickerkit.TickerKit(
+            providers=(_FakeDerivativesProvider,), config=Config(cache_ttl=0)
+        )
+        history = asyncio.run(
+            kit.get_history("BTC", timeframe="1d", include_derivatives=True)
+        )
+        seen: dict[str, object] = {}
+
+        async def fake(*_: object, **kwargs: object) -> HistoryResult:
+            seen.update(kwargs)
+            return history
+
+        monkeypatch.setattr(cli, "aget_history", fake)
+        assert cli.main(["BTC", "--history", "--derivatives", "--csv"]) == 0
+        rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out)))
+        assert seen["include_derivatives"] is True
+        assert {row["kind"] for row in rows} >= {"funding_rate", "open_interest_quote"}
+        # CSV includes the consensus rows too.
+        assert any(row.get("close") == "42001.0" for row in rows)

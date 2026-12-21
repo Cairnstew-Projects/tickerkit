@@ -481,10 +481,13 @@ def history_summary_block(result: HistoryResult, *, indent: str = "") -> str:
         fdv = fmt_compact(metadata.fdv)
         when = fmt_time(metadata.as_of) if metadata.as_of is not None else NA
         lines.append(f"market cap   {cap}  fdv {fdv}  as of {when}")
-    lines.append(
+    series_line = (
         f"series       {plural(len(result.series), 'source')}:"
         f" {len(result.ohlcv_series)} ohlcv, {len(result.reference_series)} price"
     )
+    if result.derivative_series:
+        series_line += f", {len(result.derivative_series)} derivatives"
+    lines.append(series_line)
     if result.venue_coverage:
         lines.append(
             f"venues       {len(result.venue_coverage)} source(s): "

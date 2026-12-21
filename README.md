@@ -423,6 +423,14 @@ How sources combine:
 (capped by `limit`). `start`/`end` accept a `datetime`, an ISO-8601 string, or an epoch
 (in seconds or milliseconds).
 
+Passing `include_derivatives=True` (CLI: `--derivatives`) adds per-interval derivatives
+history on the same coverage contract: funding rate, funding interval, and open interest
+(contracts/base/quote), carried as `HistorySeries` entries with kinds `funding_rate`,
+`funding_interval_hours`, `open_interest_contracts`, `open_interest_base` and
+`open_interest_quote`. They appear in `--json`, `--csv` and the `derivatives` DataFrame;
+providers without a derivatives history feed are recorded in `providers_skipped`, never
+failing the price history. When the option is off, existing history output is unchanged.
+
 ```python
 print(tickerkit.render_history_report(result))      # summary + sources + consensus
 result.to_dataframes()                              # {"history": long form, "consensus": ...}
@@ -434,6 +442,7 @@ The same thing on the command line:
 ```bash
 tickerkit BTC --history --timeframe 1d --start 2017-01-01 --end 2024-01-01 --report
 tickerkit BTC --history --timeframe 1d --limit 30 --metrics
+tickerkit BTC --history --timeframe 1h --derivatives --csv
 ```
 
 Config knobs: `TICKERKIT_HISTORY_MAX_CALLS` (default `25`) caps upstream requests spent
@@ -538,8 +547,9 @@ A deep-history request returns `tickerkit.models.HistoryResult` in the same shap
 HistoryResult
 ├── identity      (same as a snapshot)
 ├── request       timeframe, start, end, limit
-├── series[]      source, symbol, timeframe, quote_currency, kind ("ohlcv" | "price"),
-│                 candles[HistoryCandle], coverage, provenance
+├── series[]      source, symbol, timeframe, quote_currency,
+│                 kind ("ohlcv" | "price" | derivative kinds), candles[HistoryCandle],
+│                 coverage, provenance
 ├── consensus     (optional) timeframe, quote_currency, method, inputs,
 │                 candles[ConsensusCandle{timestamp, o/h/l/c/volume, sources, n, spread_pct}],
 │                 deviations_pct, coverage
