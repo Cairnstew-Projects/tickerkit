@@ -20,6 +20,7 @@ from .config import Config
 from .history import build_history_consensus, cross_check_references
 from .http import HttpClient, RateLimiter
 from .models import (
+    DERIVATIVE_HISTORY_KINDS,
     DataQuality,
     DerivativesData,
     Discrepancy,
@@ -48,7 +49,7 @@ from .models import (
 )
 from .normalise import epoch_s_to_utc, parse_iso
 from .providers import registry
-from .providers.base import Provider, ProviderContext
+from .providers.base import Provider, ProviderContext, classify_error
 from .reconcile import apply_consensus
 from .resolve import ResolvedAsset, initial_asset
 
@@ -281,6 +282,7 @@ class TickerKit:
         start: datetime | str | int | float | None = None,
         end: datetime | str | int | float | None = None,
         limit: int | None = None,
+        include_derivatives: bool = False,
         **overrides: Any,
     ) -> HistoryResult:
         """Build a deep, cross-referenced history series for ``ticker``.
@@ -304,6 +306,7 @@ class TickerKit:
             start=_as_datetime(start),
             end=_as_datetime(end),
             limit=_as_int(limit),
+            include_derivatives=bool(include_derivatives),
         )
         async with HttpClient(config=config) as http:
             asset, resolution_quality = await self._resolve(ticker, config, http, overrides)
@@ -440,6 +443,7 @@ class TickerKit:
             )
             series: list[HistorySeries] = []
             contributed: set[str] = set()
+            derivative_contributed: set[str] = set()
             for name, outcome in zip(providers, results, strict=True):
                 context = contexts[name]
                 if isinstance(outcome, BaseException):
@@ -449,6 +453,56 @@ class TickerKit:
                 if provider_series:
                     contributed.add(name)
                     series.extend(provider_series)
+                    if any(
+                        item.kind in DERIVATIVE_HISTORY_KINDS
+                        for item in provider_series
+                    ):
+                        derivative_contributed.add(name)
+
+            if request.include_derivatives:
+                derivative_providers: list[str] = []
+                for name, provider in providers.items():
+                    overrides_method = (
+                        type(provider).fetch_derivatives_history
+                        is not Provider.fetch_derivatives_history
+                    )
+                    if provider.supports_derivatives_history or overrides_method:
+                        derivative_providers.append(name)
+                    elif name not in derivative_contributed:
+                        skipped.append(
+                            SkippedProvider(
+                                provider=name,
+                                reason="derivatives history not supported",
+                            )
+                        )
+                if derivative_providers:
+                    derivative_outcomes = await asyncio.gather(
+                        *(
+                            providers[name].fetch_derivatives_history(asset, request)
+                            for name in derivative_providers
+                        ),
+                        return_exceptions=True,
+                    )
+                    for name, outcome in zip(
+                        derivative_providers, derivative_outcomes, strict=True
+                    ):
+                        context = contexts[name]
+                        if isinstance(outcome, BaseException):
+                            if classify_error(outcome) == "unsupported":
+                                skipped.append(
+                                    SkippedProvider(
+                                        provider=name,
+                                        reason=str(outcome)
+                                        or "derivatives history not supported",
+                                    )
+                                )
+                            else:
+                                context.note_error(name, Capability.HISTORY, outcome)
+                            continue
+                        derivative_series = _as_series(outcome)
+                        if derivative_series:
+                            contributed.add(name)
+                            series.extend(derivative_series)
 
             metadata: HistoryAssetMetadata | None = None
             for name in providers:
@@ -527,6 +581,10 @@ class TickerKit:
         all_ambiguities = list(resolution_quality.ambiguities)
         all_throttled: list[RateLimitInfo] = list(resolution_quality.rate_limited)
         all_discrepancies: list[Discrepancy] = list(resolution_quality.discrepancies)
+        all_skipped: list[SkippedProvider] = [
+            *resolution_quality.providers_skipped,
+            *skipped,
+        ]
         used: list[str] = list(resolution_quality.providers_used)
         for name, context in contexts.items():
             all_provenance.update(context.provenance)
@@ -535,6 +593,7 @@ class TickerKit:
             all_ambiguities.extend(context.ambiguities)
             all_throttled.extend(context.rate_limited)
             all_discrepancies.extend(context.discrepancies)
+            all_skipped.extend(context.skipped)
             if name in contributed and name not in used:
                 used.append(name)
 
@@ -551,7 +610,7 @@ class TickerKit:
         references = tuple(
             s
             for s in series
-            if s.kind != "ohlcv" and config.is_quote_equivalent(s.quote_currency)
+            if s.kind == "price" and config.is_quote_equivalent(s.quote_currency)
         )
         discrepancies = discrepancies + cross_check_references(
             consensus, references, config.history_discrepancy_pct
@@ -567,6 +626,7 @@ class TickerKit:
             config.is_quote_equivalent(item.quote_currency)
             and any(candle.close > 0 for candle in item.candles)
             for item in series
+            if item.kind in ("ohlcv", "price")
         )
         if not has_candles:
             all_missing.append(
@@ -585,6 +645,18 @@ class TickerKit:
                 all_missing.append(
                     _missing("history.coverage", _coverage_reason(consensus.coverage))
                 )
+
+        has_derivative_series = any(
+            item.kind in DERIVATIVE_HISTORY_KINDS and item.candles for item in series
+        )
+        if request.include_derivatives and not has_derivative_series:
+            all_missing.append(
+                _missing(
+                    "history.derivatives",
+                    "no provider returned derivatives history for this window; "
+                    "unsupported providers are listed in providers_skipped",
+                )
+            )
 
         if asset_metadata is None:
             asset_metadata = HistoryAssetMetadata(quote_currency=config.quote_currency)
@@ -650,9 +722,7 @@ class TickerKit:
             discrepancies=tuple(discrepancies),
             missing=tuple(dict.fromkeys(all_missing)),
             providers_used=tuple(dict.fromkeys(used)),
-            providers_skipped=_dedupe_skipped(
-                [*resolution_quality.providers_skipped, *skipped]
-            ),
+            providers_skipped=_dedupe_skipped(all_skipped),
         )
         return HistoryResult(
             identity=identity,
@@ -834,6 +904,10 @@ class TickerKit:
         all_ambiguities = list(resolution_quality.ambiguities)
         all_throttled: list[RateLimitInfo] = list(resolution_quality.rate_limited)
         all_discrepancies: list[Discrepancy] = list(resolution_quality.discrepancies)
+        all_skipped: list[SkippedProvider] = [
+            *resolution_quality.providers_skipped,
+            *skipped,
+        ]
         # ``providers_used`` means "contributed at least one usable value", not
         # "was constructed". A provider that errored on every capability is not used.
         used: list[str] = list(resolution_quality.providers_used)
@@ -844,6 +918,7 @@ class TickerKit:
             all_ambiguities.extend(context.ambiguities)
             all_throttled.extend(context.rate_limited)
             all_discrepancies.extend(context.discrepancies)
+            all_skipped.extend(context.skipped)
             if name in contributed and name not in used:
                 used.append(name)
 
@@ -859,9 +934,7 @@ class TickerKit:
             ),
             missing=tuple(dict.fromkeys(all_missing)),
             providers_used=tuple(dict.fromkeys(used)),
-            providers_skipped=_dedupe_skipped(
-                [*resolution_quality.providers_skipped, *skipped]
-            ),
+            providers_skipped=_dedupe_skipped(all_skipped),
         )
 
         # ``market.price`` is final only after venue reconciliation runs; the missing-

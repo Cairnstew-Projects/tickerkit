@@ -31,6 +31,17 @@ if TYPE_CHECKING:
 #: consumer can tell a payload written by an older release from a current one.
 SCHEMA_VERSION = "1.3"
 
+#: ``HistorySeries.kind`` values for the optional derivatives-history series.
+DERIVATIVE_HISTORY_KINDS: frozenset[str] = frozenset(
+    {
+        "funding_rate",
+        "funding_interval_hours",
+        "open_interest_contracts",
+        "open_interest_base",
+        "open_interest_quote",
+    }
+)
+
 
 # --------------------------------------------------------------------------- helpers
 
@@ -425,24 +436,39 @@ class HistoryRequest:
 
     ``start``/``end`` are inclusive bounds on candle timestamps; ``limit`` caps the number
     of candles. Any of the three may be ``None``, meaning "as far back / as recent / as
-    many as the source will give".
+    many as the source will give". ``include_derivatives`` opts into the per-interval
+    funding-rate/funding-interval/open-interest series; it is omitted from JSON when false
+    so existing history payloads keep their exact shape.
     """
 
     timeframe: str = "1d"
     start: datetime | None = None
     end: datetime | None = None
     limit: int | None = None
+    include_derivatives: bool = False
+
+    def _json_hook(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            f.name: jsonify(getattr(self, f.name))
+            for f in fields(self)
+            if f.name != "include_derivatives"
+        }
+        if self.include_derivatives:
+            out["include_derivatives"] = True
+        return out
 
 
 @dataclass(frozen=True, slots=True)
 class HistoryCandle:
     """One point of a history series.
 
-    ``close`` is always present. ``open``/``high``/``low``/``volume`` are ``None`` when the
-    source only publishes a single price per interval (CoinGecko's chart, DefiLlama). They
-    are never back-filled from ``close``: collapsing all four onto one number would make a
-    sampled price indistinguishable from a real OHLC bar, which is exactly the kind of
-    fabrication this project refuses.
+    ``close`` is always present. For ``kind="ohlcv"`` it is the bar close; for close-only
+    ``kind="price"`` it is the sampled price; for the derivative kinds it carries that
+    metric's value (for example the fractional funding rate). ``open``/``high``/``low``/
+    ``volume`` are ``None`` when the source only publishes one value per interval
+    (CoinGecko's chart, DefiLlama, derivatives). They are never back-filled from ``close``:
+    collapsing all four onto one number would make a sampled price indistinguishable from
+    a real OHLC bar, which is exactly the kind of fabrication this project refuses.
     """
 
     timestamp: datetime
@@ -511,7 +537,13 @@ class HistorySeries:
     timeframe: str
     quote_currency: str
     kind: str = "ohlcv"
-    """``"ohlcv"`` when bars carry open/high/low, ``"price"`` when only a close exists."""
+    """Series semantics.
+
+    ``"ohlcv"`` carries genuine bars, ``"price"`` is a close-only reference, and the
+    derivative kinds (``"funding_rate"``, ``"funding_interval_hours"``,
+    ``"open_interest_contracts"``, ``"open_interest_base"``, ``"open_interest_quote"``)
+    carry one metric per interval in ``candles[].close``.
+    """
 
     candles: tuple[HistoryCandle, ...] = ()
     coverage: HistoryCoverage | None = None
@@ -631,8 +663,18 @@ class HistoryResult:
 
     @property
     def reference_series(self) -> tuple[HistorySeries, ...]:
-        """Close-only series, used to cross-check rather than to build the consensus."""
-        return tuple(s for s in self.series if s.kind != "ohlcv")
+        """Close-only price series, used to cross-check rather than build the consensus."""
+        return tuple(s for s in self.series if s.kind == "price")
+
+    @property
+    def derivative_series(self) -> tuple[HistorySeries, ...]:
+        """Funding-rate/funding-interval/open-interest series, when requested."""
+        return tuple(s for s in self.series if s.kind in DERIVATIVE_HISTORY_KINDS)
+
+    @property
+    def derivatives_series(self) -> tuple[HistorySeries, ...]:
+        """Alias for :attr:`derivative_series`."""
+        return self.derivative_series
 
     def available_range(self) -> tuple[datetime | None, datetime | None]:
         """Earliest and latest candle across every series, for a coverage headline."""
@@ -666,8 +708,21 @@ class HistoryResult:
     def to_records(self) -> dict[str, list[dict[str, Any]]]:
         """Normalised row lists for history — shared by the pandas and render paths."""
         history: list[dict[str, Any]] = []
+        derivatives: list[dict[str, Any]] = []
         for series in self.series:
             for candle in series.candles:
+                if series.kind in DERIVATIVE_HISTORY_KINDS:
+                    derivatives.append(
+                        {
+                            "source": series.source,
+                            "symbol": series.symbol,
+                            "timeframe": series.timeframe,
+                            "kind": series.kind,
+                            "timestamp": candle.timestamp,
+                            "value": candle.close,
+                        }
+                    )
+                    continue
                 history.append(
                     {
                         "source": series.source,
@@ -699,10 +754,16 @@ class HistoryResult:
                         "spread_pct": candle.spread_pct,
                     }
                 )
-        return {"history": history, "consensus": consensus}
+        records: dict[str, list[dict[str, Any]]] = {
+            "history": history,
+            "consensus": consensus,
+        }
+        if derivatives:
+            records["derivatives"] = derivatives
+        return records
 
     def to_dataframes(self) -> dict[str, pd.DataFrame]:
-        """Pandas views: ``history`` (long form, every source) and ``consensus``."""
+        """Pandas views: ``history``, ``consensus`` and (when present) ``derivatives``."""
         import pandas as pd
 
         frames: dict[str, pd.DataFrame] = {}
@@ -711,6 +772,8 @@ class HistoryResult:
             frames["history"] = pd.DataFrame(records["history"]).set_index("timestamp")  # type: ignore[reportUnknownMemberType]
         if records["consensus"]:
             frames["consensus"] = pd.DataFrame(records["consensus"]).set_index("timestamp")  # type: ignore[reportUnknownMemberType]
+        if records.get("derivatives"):
+            frames["derivatives"] = pd.DataFrame(records["derivatives"]).set_index("timestamp")  # type: ignore[reportUnknownMemberType]
         return frames
 
 
@@ -1151,6 +1214,7 @@ class TickerSnapshot:
 
 
 __all__ = [
+    "DERIVATIVE_HISTORY_KINDS",
     "SCHEMA_VERSION",
     "Ambiguity",
     "BookLevel",
