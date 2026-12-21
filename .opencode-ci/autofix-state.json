@@ -9,6 +9,15 @@
         }
       ]
     },
+    "issue-25": {
+      "attempts": [
+        {
+          "issue": 25,
+          "at": "2026-12-21T01:11:54.403770805Z",
+          "outcome": "pending"
+        }
+      ]
+    },
     "pr-24": {
       "attempts": [
         {
@@ -40,6 +49,12 @@
       "at": "2026-12-20T22:50:10.617048685Z",
       "sha": "da1c43e9b1d91e8d7dfe39104939e354d17fd001",
       "ci": "green"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "issue-25",
+      "issue": 25,
+      "at": "2026-12-21T01:11:54.403770805Z"
     }
   ]
 }
