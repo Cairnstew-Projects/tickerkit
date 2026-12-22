@@ -12,6 +12,7 @@ usage API before it starts.
 | `publish.yml` | `v*` tag | version check and PyPI Trusted Publishing |
 | `opencode-ci.yml` | issues, PRs, push, manual | one call to `opencode-defaults.yml` for issue/PR automation, push gate, and manual tasks |
 | `opencode-scheduled.yml` | daily schedule, manual | explicit `schedule-group: day` call to `opencode-defaults.yml` (implement/feature, harden/verify, weekly docs) |
+| `opencode-failure-review.yml` | failed watched workflow runs, daily schedule, manual | files/updates deduplicated `ci-failure` issues, runs budget-gated `ci-review`, and optionally publishes upstream findings and dispatches bounded issue-fix repairs |
 | `upstream-receive.yml`, `release-digest.yml` | repo-connect `repository_dispatch` | apply upstream issue changes and release digests locally |
 | `upstream-setup.yml` | manual | upstream labels and diagnostics |
 
@@ -28,23 +29,30 @@ per-action workflow files.
 | implement (`feature`) | daily schedule (or manual) | recommends and implements one small feature PR using `prompts/feature.md` |
 | harden + verify | daily schedule on the anchored every-other-day cadence (or manual) | scheduled runs open a PR for review (manual defaults to plan) |
 | docs | daily schedule on Tuesdays UTC (or manual) | documentation drift PR |
-| failure sweep + `ci-review` | manual dispatch (or repository-owned opt-in schedule) | reads failed runs and files/updates issues; budget-gated read-only review |
+| failure sweep + `ci-review` | failed watched workflow runs (excluding `pull_request`), daily schedule, manual | reads failed runs and files/updates deduplicated `ci-failure` issues; budget-gated read-only review; bounded issue-fix repairs when enabled |
 | upstream fallback poll | opt-in manual workflow (not installed here) | polls filed upstream issues for missed/third-party events; add opencode-ci's manual `upstream-watch` workflow only if needed |
 | gate | push to `main`, manual | budget check only, no model spend |
 | manual tasks | dispatch only | `triage`, `review`, `fix-ci` |
 
 Schedules (UTC): `opencode-scheduled.yml` daily `23 19 * * *`, docs day
-Tuesday, harden anchor `2026-12-11`. The slots are spread against the other
-opencode-ci repositories so scheduled runs do not overlap. Upstream issue
-changes and release digests arrive through repo-connect receivers; the failure
-sweep is a manual opt-in, and a manual upstream poll workflow can be added from
-opencode-ci's examples if needed.
+Tuesday, harden anchor `2026-12-11`; `opencode-failure-review.yml` daily
+`41 5 * * *` as a safety net for failed watched runs. The slots are spread
+against the other opencode-ci repositories so scheduled runs do not overlap.
+Upstream issue changes and release digests arrive through repo-connect
+receivers, and a manual upstream poll workflow can be added from opencode-ci's
+examples if needed.
+
+`opencode-failure-review.yml` calls the reusable `opencode-failures.yml@main`
+workflow with the repository's OIDC client id and a 24-hour lookback. It
+excludes the reviewer itself from its sweep in `.opencode-ci.json` so a failed
+review cannot trigger a loop. Manual dispatch defaults to a dry run with
+triage on and repair off.
 
 ## Configuration
 
 - Auth: GitHub OIDC with the `production` environment for scheduled/issue
   runs and a PR-review environment (`pr-review`) with its own credential for
-  PR review. The client ids in the caller are OAuth identifiers, not secrets.
+  PR review. The client ids in the callers are OAuth identifiers, not secrets.
   The credentials are exchanged by the action's OIDC step.
 - Budget: `.opencode-ci.json` sets a 3pp daily soft cap, 5pp hard cap, and a
   3pp single-run warning. The ledger is cached between runs.
@@ -54,7 +62,9 @@ opencode-ci's examples if needed.
 - Variables: `OPENCODE_ISSUE_AUTOFIX=true` makes opened/reopened issues run
   in fix mode. Issue and PR auto-merge are on by default; set
   `OPENCODE_ISSUE_AUTOMERGE=false` or `OPENCODE_PR_AUTOMERGE=false` to
-  disable them.
+  disable them. `OPENCODE_FAILURE_REPAIR=true` lets automatic failure-review
+  runs dispatch bounded issue-fix repairs; manual dispatch controls repair
+  through its `repair` input.
 
 ### Bot pull requests
 
