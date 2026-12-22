@@ -12,7 +12,9 @@
 name: opencode failure review
 
 on:
-  workflow_run:
+  # Safe: default-branch workflow only calls trusted actions/API; it never
+  # checks out or executes untrusted PR code or artifacts.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows:
       - CI
       - opencode ci
