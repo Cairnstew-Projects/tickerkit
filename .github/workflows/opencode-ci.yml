@@ -13,9 +13,8 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: "Task to run"
-        type: choice
-        options: [issue-fix, triage, pr-review, review, implement, harden, docs, failures, ci-review, fix-ci, gate]
+        description: "Task to run (see docs/defaults.md for valid tasks)"
+        type: string
         default: gate
       mode:
         description: "Task mode (plan/apply/review/fix)"
@@ -90,7 +89,6 @@ jobs:
         .gitignore
       context: |
         README.md
-        AGENTS.md
         pyproject.toml
       harden-anchor: "2026-12-11"
       docs-cadence: weekly

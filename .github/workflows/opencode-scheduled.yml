@@ -55,7 +55,6 @@ jobs:
         .gitignore
       context: |
         README.md
-        AGENTS.md
         pyproject.toml
       harden-anchor: "2026-12-11"
       docs-cadence: weekly
