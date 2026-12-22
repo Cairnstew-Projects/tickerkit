@@ -32,5 +32,10 @@
       "mode": "fix",
       "maxLinks": 50
     }
+  },
+  "failures": {
+    "excludeWorkflows": [
+      "opencode-failure-review.yml"
+    ]
   }
 }
