@@ -29,6 +29,14 @@
         }
       ]
     },
+    "flow-slop": {
+      "attempts": [
+        {
+          "at": "2026-12-23T23:47:24.462943612Z",
+          "outcome": "pending"
+        }
+      ]
+    },
     "issue-25": {
       "attempts": [
         {
@@ -210,6 +218,11 @@
       "at": "2026-12-23T00:09:03.890249097Z",
       "sha": "1e025c80e2ba3bfc764586d32cb7cdf74e9dd988",
       "ci": "green"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "flow-slop",
+      "at": "2026-12-23T23:47:24.462943612Z"
     }
   ]
 }
