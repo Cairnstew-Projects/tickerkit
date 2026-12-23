@@ -368,7 +368,6 @@ def test_cli_cache_respects_configured_limits(
     assert "max 3 /" in capsys.readouterr().out
 
     assert cli.main(["cache", "prune", "--path", str(path)]) == 0
-    capsys.readouterr()
     cache = SQLiteCache(path)
     try:
         assert len(cache) == 3
