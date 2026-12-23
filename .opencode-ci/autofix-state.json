@@ -33,6 +33,14 @@
         }
       ]
     },
+    "flow-harden": {
+      "attempts": [
+        {
+          "at": "2026-12-23T23:47:50.217761912Z",
+          "outcome": "pending"
+        }
+      ]
+    },
     "flow-slop": {
       "attempts": [
         {
@@ -232,6 +240,11 @@
       "type": "attempt",
       "fingerprint": "flow-feature",
       "at": "2026-12-23T23:47:34.52499647Z"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "flow-harden",
+      "at": "2026-12-23T23:47:50.217761912Z"
     }
   ]
 }
