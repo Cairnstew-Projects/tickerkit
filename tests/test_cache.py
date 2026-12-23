@@ -347,3 +347,30 @@ async def test_prune_older_than_keeps_recent_entries(tmp_path) -> None:
         assert await cache.get("fresh") == {"v": 1}
     finally:
         cache.close()
+
+
+def test_cli_cache_respects_configured_limits(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """The cache commands must use the same env bounds as TickerKit's cache."""
+    from tickerkit import cli
+
+    path = tmp_path / "cache.sqlite3"
+    cache = SQLiteCache(path)
+    try:
+        for i in range(5):
+            asyncio.run(cache.set(f"k{i}", i, ttl=-1))
+    finally:
+        cache.close()
+
+    monkeypatch.setenv("TICKERKIT_CACHE_MAX_ENTRIES", "3")
+    assert cli.main(["cache", "stats", "--path", str(path)]) == 0
+    assert "max 3 /" in capsys.readouterr().out
+
+    assert cli.main(["cache", "prune", "--path", str(path)]) == 0
+    capsys.readouterr()
+    cache = SQLiteCache(path)
+    try:
+        assert len(cache) == 3
+    finally:
+        cache.close()

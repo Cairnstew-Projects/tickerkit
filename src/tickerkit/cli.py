@@ -20,7 +20,7 @@ import sys
 from typing import Any
 
 from . import __version__, aget_history, aget_tickers
-from .cache import SQLiteCache
+from .cache import CacheLimits, SQLiteCache
 from .config import Config
 from .models import HistoryResult, TickerSnapshot, jsonify
 from .render import (
@@ -486,7 +486,13 @@ def _run_cache(argv: list[str]) -> int:
     args = _build_cache_parser().parse_args(argv)
     config = Config.from_env()
     path = args.path or config.cache_path or "tickerkit_cache.sqlite3"
-    cache = SQLiteCache(path=path)
+    cache = SQLiteCache(
+        path=path,
+        limits=CacheLimits(
+            max_entries=config.cache_max_entries,
+            max_bytes=config.cache_max_bytes,
+        ),
+    )
     try:
         if args.action == "clear":
             asyncio.run(cache.clear())
