@@ -479,6 +479,11 @@ def _build_cache_parser() -> argparse.ArgumentParser:
             "immortal (ttl=-1) saved queries"
         ),
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="print the resulting cache stats as JSON instead of the human summary",
+    )
     return parser
 
 
@@ -496,17 +501,21 @@ def _run_cache(argv: list[str]) -> int:
     try:
         if args.action == "clear":
             asyncio.run(cache.clear())
-            print(f"cleared {path}")
         elif args.action == "vacuum":
             cache.vacuum()
+        elif args.action == "prune":
+            cache.prune(older_than_seconds=args.older_than)
+        stats = cache.stats()
+        if args.json:
+            print(json.dumps(stats, indent=2, sort_keys=True))
+        elif args.action == "clear":
+            print(f"cleared {path}")
+        elif args.action == "vacuum":
             print(f"vacuumed {path}")
         else:
-            if args.action == "prune":
-                cache.prune(older_than_seconds=args.older_than)
-            s = cache.stats()
             print(
-                f"{s['entries']} entries, {s['bytes'] / 1024:.1f} KiB "
-                f"(max {s['max_entries']} / {s['max_bytes'] / (1024 * 1024):.1f} MiB) "
+                f"{stats['entries']} entries, {stats['bytes'] / 1024:.1f} KiB "
+                f"(max {stats['max_entries']} / {stats['max_bytes'] / (1024 * 1024):.1f} MiB) "
                 f"at {path}"
             )
     finally:
