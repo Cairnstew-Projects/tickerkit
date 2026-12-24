@@ -374,3 +374,25 @@ def test_cli_cache_respects_configured_limits(
         assert len(cache) == 3
     finally:
         cache.close()
+
+
+def test_cli_cache_stats_json_reports_the_stats_dict(tmp_path, capsys) -> None:
+    """Scripts can read cache stats as JSON instead of scraping the human line."""
+    from tickerkit import cli
+
+    path = tmp_path / "cache.sqlite3"
+    cache = SQLiteCache(path)
+    try:
+        asyncio.run(cache.set("live", {"v": 1}, ttl=60))
+        asyncio.run(cache.set("immortal", {"v": 2}, ttl=-1))
+    finally:
+        cache.close()
+
+    assert cli.main(["cache", "stats", "--json", "--path", str(path)]) == 0
+    stats = json.loads(capsys.readouterr().out)
+    assert stats["path"] == str(path)
+    assert stats["entries"] == 2
+    assert stats["ttl_entries"] == 1
+    assert stats["expired_now"] == 0
+    assert stats["max_entries"] == 2000
+    assert stats["bytes"] > 0
