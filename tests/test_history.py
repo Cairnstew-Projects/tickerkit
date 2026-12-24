@@ -145,6 +145,16 @@ class TestCoverage:
         assert coverage.expected is None
         assert coverage.missing is None
 
+    def test_one_sided_start_still_checks_the_start(self) -> None:
+        request = _request(start=datetime(2024, 1, 1, tzinfo=UTC))
+        assert build_coverage(_days(3, 4), request).complete is False
+        assert build_coverage(_days(1, 2, 3), request).complete is True
+
+    def test_one_sided_end_still_checks_the_end(self) -> None:
+        request = _request(end=datetime(2024, 1, 5, tzinfo=UTC))
+        assert build_coverage(_days(2, 3), request).complete is False
+        assert build_coverage(_days(3, 4, 5), request).complete is True
+
     def test_empty_series_is_never_complete(self) -> None:
         coverage = build_coverage([], _request(datetime(2024, 1, 1, tzinfo=UTC)))
         assert coverage.complete is False

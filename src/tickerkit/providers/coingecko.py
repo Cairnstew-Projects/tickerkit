@@ -31,7 +31,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Any, cast
-from urllib.parse import quote as urlquote
 from urllib.parse import urlencode
 
 from ..capabilities import Capability
@@ -51,7 +50,14 @@ from ..models import (
     finite,
     utcnow,
 )
-from ..normalise import epoch_ms_to_utc, first_link, link_tuple, parse_iso, strip_html
+from ..normalise import (
+    epoch_ms_to_utc,
+    first_link,
+    link_tuple,
+    parse_iso,
+    path_segment,
+    strip_html,
+)
 from ..resolve import ResolvedAsset, normalise_query, pick_best_candidate
 from .base import Provider, cache_fetched_at, provenance_for
 
@@ -117,10 +123,7 @@ class CoinGeckoProvider(Provider):
     @staticmethod
     def _coin_path(coin_id: str, suffix: str = "") -> str:
         """Build a coin path, escaping the caller-supplied id so it cannot alter the URL."""
-        segment = urlquote(coin_id, safe="")
-        if segment in {".", ".."}:
-            segment = segment.replace(".", "%2E")
-        return f"/coins/{segment}{suffix}"
+        return f"/coins/{path_segment(coin_id)}{suffix}"
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> tuple[Any, str]:
         url = self._url(path, params)

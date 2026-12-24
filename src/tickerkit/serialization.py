@@ -1,0 +1,143 @@
+"""Schema value coercion and JSON round-tripping.
+
+Kept separate from :mod:`tickerkit.models` so the dataclass schema and the serialisation
+rules each have one unit to own. Public names are re-exported from ``models`` for
+compatibility.
+"""
+
+from __future__ import annotations
+
+import math
+import types
+from dataclasses import fields, is_dataclass
+from datetime import UTC, datetime
+from enum import Enum
+from typing import Any, Union, get_args, get_origin, get_type_hints
+
+
+def utcnow() -> datetime:
+    """Timezone-aware current UTC time."""
+    return datetime.now(UTC)
+
+
+def as_utc(value: datetime) -> datetime:
+    """Coerce a timestamp to timezone-aware UTC.
+
+    Naive datetimes are *assumed* UTC, which is what every provider in this project
+    documents; aware datetimes are converted.
+    """
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def to_iso(value: datetime | None) -> str | None:
+    """ISO-8601 rendering of an optional timestamp."""
+    return as_utc(value).isoformat() if value is not None else None
+
+
+def finite(value: object) -> float | None:
+    """Coerce to ``float`` or ``None``, rejecting NaN/inf so it never reaches JSON."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def jsonify(value: Any) -> Any:
+    """Recursively convert a schema object into JSON-serialisable primitives."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, datetime):
+        return to_iso(value)
+    if is_dataclass(value) and not isinstance(value, type):
+        # A class may define _json_hook to shape its own output (e.g. adding a derived
+        # property). Classes without one are expanded field-by-field. TickerSnapshot
+        # deliberately has no hook, so jsonify(self) cannot recurse through it.
+        hook = getattr(value, "_json_hook", None)
+        if callable(hook):
+            return hook()
+        return {f.name: jsonify(getattr(value, f.name)) for f in fields(value)}
+    if isinstance(value, dict):
+        return {str(k): jsonify(v) for k, v in value.items()}  # type: ignore[var-annotated]
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [jsonify(v) for v in value]  # type: ignore[var-annotated]
+    return str(value)
+
+
+def from_jsonified(value: Any, hint: Any) -> Any:
+    """Rebuild a schema object from :func:`jsonify` output — its exact inverse.
+
+    Generic over the frozen dataclasses in :mod:`tickerkit.models`: datetimes parse back
+    from ISO, tuples/sets from lists, ``StrEnum`` members by value, ``Optional[X]``
+    unwraps to ``X``, unknown dict keys are ignored (e.g. the derived ``mid`` a
+    ``_json_hook`` adds), and missing keys simply fall back to the field's dataclass
+    default.
+
+    ``hint`` must be a *resolved* type (``get_type_hints`` output), not a string.
+    """
+    if value is None:
+        return None
+    if hint is Any or hint is object:
+        return value
+    hint = _unwrap_optional(hint)
+    if hint is Any or hint is object:
+        return value
+    if hint in (str, bool, int, float, bytes):
+        return value
+    if hint is datetime:
+        return value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    if isinstance(hint, type) and issubclass(hint, Enum):
+        # StrEnum/IntEnum: serialize as the value, revive by value.
+        try:
+            return hint(value)
+        except ValueError:
+            return value
+    origin = get_origin(hint)
+    args = get_args(hint)
+    if origin in (list, tuple, set, frozenset):
+        element = args[0] if args and args[0] is not ... else Any
+        items = (from_jsonified(v, element) for v in value)
+        if origin is list:
+            return list(items)
+        if origin is tuple:
+            return tuple(items)
+        if origin is set:
+            return set(items)
+        return frozenset(items)
+    if origin is dict:
+        value_hint = args[1] if len(args) > 1 else Any
+        return {str(k): from_jsonified(v, value_hint) for k, v in value.items()}
+    if isinstance(hint, type) and is_dataclass(hint):
+        hints = get_type_hints(hint)
+        kwargs = {
+            f.name: from_jsonified(value[f.name], hints[f.name])
+            for f in fields(hint)
+            if f.name in value
+        }
+        return hint(**kwargs)
+    return value
+
+
+def _unwrap_optional(hint: Any) -> Any:
+    """Pull the non-``None`` branch out of ``X | None`` (or ``Optional[X]``)."""
+    origin = get_origin(hint)
+    if origin is not types.UnionType and origin is not Union:
+        return hint
+    args = [a for a in get_args(hint) if a is not type(None)]
+    return args[0] if len(args) == 1 else hint
+
+
+__all__ = [
+    "as_utc",
+    "finite",
+    "from_jsonified",
+    "jsonify",
+    "to_iso",
+    "utcnow",
+]

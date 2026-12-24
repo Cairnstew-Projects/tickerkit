@@ -307,6 +307,7 @@ class TestDefiLlama:
                           defillama_slug="lido")
         ) is None
         assert ctx.missing
+        assert ctx.errors, "provider failures must be recorded, not only described as missing"
         await http.aclose()
 
 

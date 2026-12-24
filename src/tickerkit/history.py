@@ -125,21 +125,24 @@ def build_coverage(
     elif gaps:
         missing = sum(g.missing for g in gaps)
 
-    bounded = request.start is not None and request.end is not None
+    bounded = request.start is not None or request.end is not None
     complete = False
     if first is not None and last is not None and not truncated:
-        if bounded and interval is not None:
-            start = as_utc(request.start) if request.start is not None else None
-            end = as_utc(request.end) if request.end is not None else None
-            if start is not None and end is not None:
-                tolerance = timedelta(seconds=interval)
-                complete = (
-                    start - tolerance <= first <= start + tolerance
-                    and end - tolerance <= last <= end + tolerance
-                    and not gaps
-                )
+        if interval is None:
+            complete = not bounded and not gaps
         elif not bounded:
             complete = not gaps
+        else:
+            tolerance = timedelta(seconds=interval)
+            start_ok = True
+            end_ok = True
+            if request.start is not None:
+                start = as_utc(request.start)
+                start_ok = start - tolerance <= first <= start + tolerance
+            if request.end is not None:
+                end = as_utc(request.end)
+                end_ok = end - tolerance <= last <= end + tolerance
+            complete = start_ok and end_ok and not gaps
 
     return HistoryCoverage(
         requested_start=request.start,

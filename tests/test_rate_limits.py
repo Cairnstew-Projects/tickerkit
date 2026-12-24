@@ -151,6 +151,22 @@ class TestResponseBound:
             await client.get_json(URL)
         await client.aclose()
 
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_redirect_is_not_followed_with_provider_headers(self) -> None:
+        source = respx.get(URL).mock(
+            return_value=httpx.Response(302, headers={"Location": "https://elsewhere.test/x"})
+        )
+        target = respx.get("https://elsewhere.test/x").mock(
+            return_value=httpx.Response(200, json={"ok": True})
+        )
+        client = HttpClient(config=Config(max_retries=0))
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.get_json(URL, headers={"x-cg-demo-api-key": "secret"})
+        assert source.call_count == 1
+        assert target.call_count == 0
+        await client.aclose()
+
 
 class TestCircuitBreaker:
     @pytest.mark.asyncio

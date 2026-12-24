@@ -11,6 +11,7 @@ import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
+from urllib.parse import quote as urlquote
 
 from .models import BookLevel, DepthBand, as_utc, finite
 
@@ -226,6 +227,14 @@ def dedupe_sorted_candles[CandleT](
     return ordered, len(candles) - len(ordered)
 
 
+def path_segment(value: str) -> str:
+    """Escape one untrusted path segment, including dot-only traversal names."""
+    segment = urlquote(value, safe="")
+    if segment in {".", ".."}:
+        segment = segment.replace(".", "%2E")
+    return segment
+
+
 def strip_html(text: object, *, limit: int | None = None) -> str | None:
     """Best-effort plain text from CoinGecko's HTML description. Never raises.
 
@@ -278,6 +287,7 @@ __all__ = [
     "link_tuple",
     "parse_iso",
     "parse_timestamp",
+    "path_segment",
     "percent_of",
     "spread_from",
     "strip_html",
