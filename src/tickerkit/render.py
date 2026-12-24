@@ -17,134 +17,39 @@ from __future__ import annotations
 import csv
 import io
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any
 
-from .models import (
-    DataQuality,
-    HistoryCoverage,
-    HistoryResult,
-    TickerSnapshot,
-    jsonify,
-    utcnow,
+from .models import TickerSnapshot, jsonify
+from .render_common import (
+    NA,
+    QualityCarrier,
+    fmt_age,
+    fmt_bps,
+    fmt_compact,
+    fmt_number,
+    fmt_pct,
+    fmt_price,
+    fmt_time,
+    plural,
+    provenance_table,
+    quality_block,
+    render_section_blocks,
+    table,
+    validate_sections,
+)
+from .render_history import (
+    _HISTORY_SECTIONS,
+    coverage_text,
+    history_consensus_table,
+    history_flat_metrics,
+    history_sources_table,
+    history_summary_block,
+    history_to_records,
+    render_history_markdown,
+    render_history_report,
 )
 
-#: Rendered in place of a missing value.
-NA = "-"
-
-
-class QualityCarrier(Protocol):
-    """Anything with a ``data_quality`` block: a snapshot or a history result.
-
-    The two quality blocks render identically, so the shared formatters accept either
-    rather than being duplicated per result type.
-    """
-
-    @property
-    def data_quality(self) -> DataQuality: ...
-
-
-# --------------------------------------------------------------------------- primitives
-
-
-def fmt_price(value: float | None, quote: str | None = None, *, sig: int = 6) -> str:
-    """A price with enough significant digits to stay useful across magnitudes.
-
-    ``fmt_price(0.000003925)`` -> ``"3.925e-06"`` rather than ``"0.00000"``.
-    """
-    if value is None:
-        return NA
-    # "g" keeps small magnitudes readable (3.925e-06) while "," groups large ones
-    # (81,795.5). The "#" flag is deliberately absent: it would preserve trailing zeros.
-    body = f"{value:,.{sig}g}"
-    return f"{body} {quote}" if quote else body
-
-
-def fmt_number(value: float | None, *, digits: int = 2) -> str:
-    """A fixed-point number with thousands separators."""
-    return NA if value is None else f"{value:,.{digits}f}"
-
-
-def fmt_compact(value: float | None, *, prefix: str = "") -> str:
-    """A compact magnitude for market caps and volumes: ``1.64T``, ``43.61B``, ``-``."""
-    if value is None:
-        return NA
-    sign = "-" if value < 0 else ""
-    magnitude = abs(value)
-    for cutoff, suffix in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")):
-        if magnitude >= cutoff:
-            return f"{sign}{prefix}{magnitude / cutoff:,.2f}{suffix}"
-    return f"{sign}{prefix}{magnitude:,.2f}"
-
-
-def fmt_pct(value: float | None, *, signed: bool = True, digits: int = 2) -> str:
-    """A percentage, optionally signed. ``None`` -> ``-``."""
-    if value is None:
-        return NA
-    return f"{value:+.{digits}f}%" if signed else f"{value:.{digits}f}%"
-
-
-def fmt_bps(value: float | None, *, digits: int = 2) -> str:
-    return NA if value is None else f"{value:.{digits}f}bps"
-
-
-def fmt_age(timestamp: datetime | None, *, now: datetime | None = None) -> str:
-    """How long ago a timestamp was: ``3s``, ``4m``, ``2.1h``, ``3d``."""
-    if timestamp is None:
-        return NA
-    reference = now or utcnow()
-    seconds = (reference - timestamp).total_seconds()
-    if seconds < 0:
-        return "in the future"
-    if seconds < 90:
-        return f"{seconds:.0f}s"
-    if seconds < 5400:
-        return f"{seconds / 60:.0f}m"
-    if seconds < 172_800:
-        return f"{seconds / 3600:.1f}h"
-    return f"{seconds / 86_400:.1f}d"
-
-
-def fmt_time(timestamp: datetime | None, *, short: bool = False) -> str:
-    """An ISO-8601 UTC timestamp, or ``-``."""
-    if timestamp is None:
-        return NA
-    text = timestamp.astimezone(UTC).isoformat()
-    return text[11:19] if short else text
-
-
-def plural(count: int, singular: str, suffix: str = "s") -> str:
-    """``3 venues`` / ``1 venue``, for tidy counters."""
-    return f"{count} {singular}{'' if count == 1 else suffix}"
-
-
-def table(headers: list[str], rows: list[list[str]], *, indent: str = "") -> str:
-    """An aligned plain-text table. Column widths follow the rendered cells."""
-    if not rows:
-        return f"{indent}(none)"
-    widths: list[int] = []
-    for i, header in enumerate(headers):
-        column: list[list[str]] = [[str(header)]]
-        for row in rows:
-            column.append([str(row[i])])
-        widest = 0
-        for cell in column:
-            widest = max(widest, len(cell[0]))
-        widths.append(widest)
-    lines: list[str] = []
-    head: list[str] = []
-    rule: list[str] = []
-    for i, header in enumerate(headers):
-        head.append(str(header).ljust(widths[i]))
-        rule.append("-" * widths[i])
-    lines.append(indent + "  ".join(head).rstrip())
-    lines.append(indent + "  ".join(rule).rstrip())
-    for row in rows:
-        cells: list[str] = []
-        for i, cell in enumerate(row):
-            cells.append(str(cell).ljust(widths[i]))
-        lines.append(indent + "  ".join(cells).rstrip())
-    return "\n".join(lines)
+# --------------------------------------------------------------------------- sections
 
 
 def _flag(*, stale: bool = False, outlier: bool = False, excluded: bool = False) -> str:
@@ -156,9 +61,6 @@ def _flag(*, stale: bool = False, outlier: bool = False, excluded: bool = False)
     if stale:
         marks.append("STALE")
     return ",".join(marks)
-
-
-# --------------------------------------------------------------------------- sections
 
 
 def summary_block(snap: TickerSnapshot, *, indent: str = "") -> str:
@@ -294,72 +196,6 @@ def onchain_block(snap: TickerSnapshot, *, indent: str = "", top: int = 5) -> st
     return "\n".join(indent + line for line in lines)
 
 
-def provenance_table(snap: QualityCarrier, *, indent: str = "") -> str:
-    """Every field group with its source and age — the audit trail."""
-    now = utcnow()
-    headers = ["group", "source", "fetched (UTC)", "exchange timestamp", "cached"]
-    rows = [
-        [
-            key,
-            prov.source,
-            fmt_time(prov.fetched_at),
-            fmt_time(prov.exchange_timestamp),
-            "yes" if prov.cached else "no",
-        ]
-        for key, prov in sorted(snap.data_quality.provenance.items())
-    ]
-    body = table(headers, rows, indent=indent)
-    if rows:
-        newest = max(p.fetched_at for p in snap.data_quality.provenance.values())
-        body += f"\n{indent}newest fetch is {fmt_age(newest, now=now)} old"
-    return body
-
-
-def quality_block(snap: QualityCarrier, *, indent: str = "") -> str:
-    """Errors, discrepancies, ambiguities and missing-field explanations."""
-    dq = snap.data_quality
-    lines: list[str] = []
-    for lim in dq.rate_limited:
-        detail = [f"{lim.source}/{lim.capability}"]
-        if lim.limit is not None:
-            detail.append(f"quota {lim.limit}")
-        if lim.retry_after is not None:
-            detail.append(f"retry in {lim.retry_after:.0f}s")
-        if lim.suppressed:
-            detail.append("call suppressed, not sent")
-        lines.append("rate limit   " + ": ".join(detail))
-        if lim.remedy:
-            lines.append(f"             remedy: {lim.remedy}")
-    for err in dq.errors:
-        # Throttles already have a dedicated, richer line above.
-        if err.exception_type == "RateLimitExceeded":
-            continue
-        scope = "/".join(str(c) for c in (err.capabilities or (err.capability,)))
-        kind = "" if err.kind == "error" else f"{err.kind} "
-        lines.append(f"error        [{err.provider}/{scope}] "
-                     f"{kind}{err.exception_type}: {err.message}")
-    for skipped in dq.providers_skipped:
-        lines.append(f"skipped      {skipped.provider}: {skipped.reason}")
-    for disc in dq.discrepancies:
-        lines.append(f"discrepancy  [{disc.kind}] {disc.detail}")
-    for flag in dq.excluded_outliers:
-        lines.append(f"outlier      {flag} excluded from the consensus")
-    for flag in dq.stale_flags:
-        lines.append(f"stale        {flag}")
-    for amb in dq.ambiguities[:10]:
-        lines.append(
-            f"ambiguous    {amb.symbol} -> {amb.coingecko_id}"
-            f" ({amb.name}) mcap {fmt_compact(amb.market_cap)}"
-        )
-    if len(dq.ambiguities) > 10:
-        lines.append(f"ambiguous    ... and {len(dq.ambiguities) - 10} more")
-    for item in dq.missing:
-        lines.append(f"missing      {item.field}: {item.reason}")
-    if not lines:
-        lines.append("quality      clean: no errors, discrepancies or missing fields")
-    return "\n".join(indent + line for line in lines)
-
-
 # --------------------------------------------------------------------------- composites
 
 #: Section names accepted by :func:`render_report` and :func:`render_markdown`.
@@ -372,18 +208,13 @@ _SNAPSHOT_SECTIONS = (
     "quality",
     "provenance",
 )
-#: Section names accepted by :func:`render_history_report` and its markdown form.
-_HISTORY_SECTIONS = ("summary", "sources", "consensus", "quality", "provenance")
 
 
 def _validate_sections(
     sections: tuple[str, ...], *, history: bool = False
 ) -> None:
     """Raise ``ValueError`` if ``sections`` names a block the report cannot render."""
-    allowed = _HISTORY_SECTIONS if history else _SNAPSHOT_SECTIONS
-    for name in sections:
-        if name not in allowed:
-            raise ValueError(f"unknown section {name!r}; choose from {sorted(allowed)}")
+    validate_sections(sections, _HISTORY_SECTIONS if history else _SNAPSHOT_SECTIONS)
 
 
 def render_report(
@@ -399,6 +230,14 @@ def render_report(
     only the summary.
     """
     _validate_sections(sections)
+
+    def provenance_block() -> str:
+        block = provenance_table(snap, indent=indent)
+        if provenance_top is not None:
+            lines = block.splitlines()
+            block = "\n".join(lines[: provenance_top + 2])
+        return block
+
     builders: dict[str, Any] = {
         "summary": lambda: summary_block(snap, indent=indent),
         "venues": lambda: venues_table(snap, indent=indent),
@@ -406,6 +245,7 @@ def render_report(
         "derivatives": lambda: derivatives_table(snap, indent=indent),
         "onchain": lambda: onchain_block(snap, indent=indent),
         "quality": lambda: quality_block(snap, indent=indent),
+        "provenance": provenance_block,
     }
     titles = {
         "summary": "SUMMARY",
@@ -416,17 +256,7 @@ def render_report(
         "quality": "DATA QUALITY",
         "provenance": "PROVENANCE",
     }
-    parts: list[str] = []
-    for name in sections:
-        if name == "provenance":
-            block = provenance_table(snap, indent=indent)
-            if provenance_top is not None:
-                lines = block.splitlines()
-                block = "\n".join(lines[: provenance_top + 2])
-        else:
-            block = builders[name]()
-        parts.append(f"{indent}--- {titles[name]} ---\n{block}")
-    return "\n".join(parts)
+    return render_section_blocks(sections, titles, builders, indent=indent)
 
 
 def render_markdown(snap: TickerSnapshot, *, sections: tuple[str, ...] | None = None) -> str:
@@ -435,214 +265,6 @@ def render_markdown(snap: TickerSnapshot, *, sections: tuple[str, ...] | None = 
     body = render_report(snap, sections=wanted)
     title = f"# {snap.identity.symbol} snapshot ({snap.generated_at.isoformat()})"
     return f"{title}\n\n```\n{body}\n```"
-
-
-# --------------------------------------------------------------------------- history
-
-
-def coverage_text(coverage: HistoryCoverage | None) -> str:
-    """A compact completeness verdict: ``complete``, ``truncated``, ``2 gap(s)`` …"""
-    if coverage is None:
-        return NA
-    bits: list[str] = ["complete" if coverage.complete else "incomplete"]
-    if coverage.truncated:
-        bits.append("truncated")
-    if coverage.gaps:
-        bits.append(f"{len(coverage.gaps)} gap(s)")
-    if coverage.missing:
-        bits.append(f"{coverage.missing} missing")
-    return ", ".join(bits)
-
-
-def history_summary_block(result: HistoryResult, *, indent: str = "") -> str:
-    """Headline for a history result: window, available span, consensus, coverage."""
-    request = result.request
-    first, last = result.available_range()
-    lines = [
-        f"{result.identity.symbol}  {result.identity.name or NA}"
-        f"  ({result.identity.coingecko_id or 'unresolved'})",
-        f"timeframe    {request.timeframe}",
-        f"requested    {fmt_time(request.start)} .. {fmt_time(request.end)}"
-        + (f"  limit {request.limit}" if request.limit is not None else ""),
-        f"available    {fmt_time(first)} .. {fmt_time(last)}",
-    ]
-    consensus = result.consensus
-    if consensus is not None:
-        lines.append(
-            f"consensus    {consensus.method}(n={len(consensus.inputs)})"
-            f"  {plural(len(consensus.candles), 'candle')}"
-        )
-        lines.append(f"coverage     {coverage_text(consensus.coverage)}")
-    else:
-        lines.append("consensus    -  (no OHLCV source answered)")
-    metadata = result.asset_metadata
-    if metadata is not None:
-        cap = fmt_compact(metadata.market_cap)
-        fdv = fmt_compact(metadata.fdv)
-        when = fmt_time(metadata.as_of) if metadata.as_of is not None else NA
-        lines.append(f"market cap   {cap}  fdv {fdv}  as of {when}")
-    series_line = (
-        f"series       {plural(len(result.series), 'source')}:"
-        f" {len(result.ohlcv_series)} ohlcv, {len(result.reference_series)} price"
-    )
-    if result.derivative_series:
-        series_line += f", {len(result.derivative_series)} derivatives"
-    lines.append(series_line)
-    if result.venue_coverage:
-        lines.append(
-            f"venues       {len(result.venue_coverage)} source(s): "
-            + ", ".join(
-                f"{v.source}={v.candles}" + ("*" if v.in_consensus else "")
-                for v in result.venue_coverage
-            )
-        )
-    errors = len(result.data_quality.errors)
-    lines.append(f"quality      {'no errors' if errors == 0 else plural(errors, 'error')}")
-    return "\n".join(indent + line for line in lines)
-
-
-def history_sources_table(result: HistoryResult, *, indent: str = "") -> str:
-    """One row per source: what it returned and how complete it is."""
-    headers = ["source", "kind", "candles", "first", "last", "coverage", "calls", "note"]
-    rows: list[list[str]] = []
-    for series in result.series:
-        coverage = series.coverage
-        rows.append(
-            [
-                series.source,
-                series.kind,
-                str(len(series.candles)),
-                fmt_time(coverage.first if coverage else None),
-                fmt_time(coverage.last if coverage else None),
-                coverage_text(coverage),
-                str(coverage.calls) if coverage else NA,
-                (coverage.note or "") if coverage else "",
-            ]
-        )
-    return table(headers, rows, indent=indent)
-
-
-def history_consensus_table(
-    result: HistoryResult, *, head: int = 3, tail: int = 3, indent: str = ""
-) -> str:
-    """A windowed view of the consensus — first and last few intervals, not thousands."""
-    if result.consensus is None or not result.consensus.candles:
-        return f"{indent}(no consensus series)"
-    candles = result.consensus.candles
-    headers = ["timestamp", "close", "n", "sources", "spread%"]
-    rows = [
-        [fmt_time(c.timestamp), fmt_price(c.close), str(c.n), ",".join(c.sources),
-         fmt_pct(c.spread_pct)]
-        for c in candles
-    ]
-    if len(rows) > head + tail:
-        rows = [
-            *rows[:head],
-            ["...", f"({len(candles)} intervals)", "", "", ""],
-            *rows[-tail:],
-        ]
-    body = table(headers, rows, indent=indent)
-    worst = max(
-        (c.spread_pct for c in candles if c.spread_pct is not None), default=None
-    )
-    if worst is not None:
-        body += f"\n{indent}widest cross-source spread: {fmt_pct(worst, signed=False)}"
-    return body
-
-
-def render_history_report(
-    result: HistoryResult,
-    *,
-    sections: tuple[str, ...] = _HISTORY_SECTIONS,
-    indent: str = "",
-) -> str:
-    """A complete human-readable history report."""
-    _validate_sections(sections, history=True)
-    builders: dict[str, Any] = {
-        "summary": lambda: history_summary_block(result, indent=indent),
-        "sources": lambda: history_sources_table(result, indent=indent),
-        "consensus": lambda: history_consensus_table(result, indent=indent),
-        "quality": lambda: quality_block(result, indent=indent),
-    }
-    titles = {
-        "summary": "HISTORY",
-        "sources": "SOURCES",
-        "consensus": "CONSENSUS",
-        "quality": "DATA QUALITY",
-        "provenance": "PROVENANCE",
-    }
-    parts: list[str] = []
-    for name in sections:
-        if name == "provenance":
-            block = provenance_table(result, indent=indent)
-        else:
-            block = builders[name]()
-        parts.append(f"{indent}--- {titles[name]} ---\n{block}")
-    return "\n".join(parts)
-
-
-def render_history_markdown(
-    result: HistoryResult, *, sections: tuple[str, ...] | None = None
-) -> str:
-    """The history report as a fenced markdown document."""
-    wanted = sections or ("summary", "sources", "consensus", "quality")
-    body = render_history_report(result, sections=wanted)
-    title = (
-        f"# {result.identity.symbol} history ({result.request.timeframe}) "
-        f"({result.generated_at.isoformat()})"
-    )
-    return f"{title}\n\n```\n{body}\n```"
-
-
-def history_to_records(result: HistoryResult) -> dict[str, list[dict[str, Any]]]:
-    """Normalised row lists for history — the analogue of :func:`to_records`."""
-    return result.to_records()
-
-
-def history_flat_metrics(result: HistoryResult) -> dict[str, Any]:
-    """One flat row per history request, for a pipeline.
-
-    Reports completeness explicitly (``complete``/``truncated``/``missing``) so a
-    downstream job can reject a short series without re-reading the coverage objects.
-    """
-    consensus = result.consensus
-    coverage = consensus.coverage if consensus else None
-    first, last = result.available_range()
-    return {
-        "symbol": result.identity.symbol,
-        "name": result.identity.name,
-        "coingecko_id": result.identity.coingecko_id,
-        "timeframe": result.request.timeframe,
-        "requested_start": result.request.start,
-        "requested_end": result.request.end,
-        "limit": result.request.limit,
-        "series_count": len(result.series),
-        "ohlcv_series_count": len(result.ohlcv_series),
-        "reference_series_count": len(result.reference_series),
-        "consensus_method": consensus.method if consensus else None,
-        "consensus_inputs": len(consensus.inputs) if consensus else 0,
-        "consensus_candles": len(consensus.candles) if consensus else 0,
-        "consensus_low_confidence": consensus.low_confidence if consensus else None,
-        "first_candle": first,
-        "last_candle": last,
-        "coverage_complete": coverage.complete if coverage else None,
-        "coverage_truncated": coverage.truncated if coverage else None,
-        "coverage_missing": coverage.missing if coverage else None,
-        "sources": ",".join(s.source for s in result.series),
-        "venue_coverage": ",".join(
-            f"{v.source}:{v.candles}" for v in result.venue_coverage
-        ),
-        "market_cap": result.market_cap,
-        "fdv": result.fdv,
-        "market_cap_as_of": result.asset_metadata.as_of if result.asset_metadata else None,
-        "error_count": len(result.data_quality.errors),
-        "missing_count": len(result.data_quality.missing),
-        "discrepancy_count": len(result.data_quality.discrepancies),
-        "status": result.data_quality.status,
-        "usable": result.data_quality.usable,
-        "degraded": result.data_quality.degraded,
-        "generated_at": result.generated_at,
-    }
 
 
 # --------------------------------------------------------------------------- pipelines

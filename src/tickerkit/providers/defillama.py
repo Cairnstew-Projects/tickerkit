@@ -59,9 +59,9 @@ from ..models import (
     as_utc,
     finite,
 )
-from ..normalise import epoch_s_to_utc
+from ..normalise import epoch_s_to_utc, path_segment
 from ..resolve import ResolvedAsset, normalise_query
-from .base import Provider, cache_fetched_at, provenance_for
+from .base import Provider, cache_fetched_at, classify_error, provenance_for
 
 BASE_URL = "https://api.llama.fi"
 
@@ -232,6 +232,8 @@ class DefiLlamaProvider(Provider):
         try:
             rows, hit, cache_age = await self._chains()
         except Exception as exc:
+            if classify_error(exc) != "no_data":
+                self.ctx.note_error(self.name, Capability.ONCHAIN, exc)
             self.ctx.note_missing(
                 "onchain.chains", f"DefiLlama /v2/chains failed: {type(exc).__name__}"
             )
@@ -270,6 +272,8 @@ class DefiLlamaProvider(Provider):
         try:
             rows, _hit, _cache_age = await self._protocols()
         except Exception as exc:
+            if classify_error(exc) != "no_data":
+                self.ctx.note_error(self.name, Capability.ONCHAIN, exc)
             self.ctx.note_missing(
                 "onchain", f"DefiLlama /protocols failed: {type(exc).__name__}"
             )
@@ -366,7 +370,9 @@ class DefiLlamaProvider(Provider):
         """Category from ``/protocols``; the parent endpoint often omits it."""
         try:
             rows, _hit, _cache_age = await self._protocols()
-        except Exception:
+        except Exception as exc:
+            if classify_error(exc) != "no_data":
+                self.ctx.note_error(self.name, Capability.ONCHAIN, exc)
             return None
         gecko_id = asset.coingecko_id
         symbol = (asset.symbol or "").upper()
@@ -385,14 +391,14 @@ class DefiLlamaProvider(Provider):
     async def _fetch_protocol(
         self, slug: str, asset: ResolvedAsset, category_hint: str | None = None
     ) -> _ProtocolResult | None:
-        segment = urlquote(slug, safe="")
-        if segment in {".", ".."}:
-            segment = segment.replace(".", "%2E")
+        segment = path_segment(slug)
         url = f"{BASE_URL}/protocol/{segment}"
         try:
             await self.ctx.throttle()
             data = cast("dict[str, Any]", await self.ctx.http.get_json(url))
         except Exception as exc:
+            if classify_error(exc) != "no_data":
+                self.ctx.note_error(self.name, Capability.ONCHAIN, exc)
             self.ctx.note_missing(
                 "onchain", f"DefiLlama /protocol/{slug} failed: {type(exc).__name__}"
             )

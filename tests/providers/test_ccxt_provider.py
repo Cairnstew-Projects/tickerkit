@@ -13,6 +13,7 @@ import pytest
 
 from tickerkit.cache import MemoryCache
 from tickerkit.config import Config
+from tickerkit.errors import UnsupportedCapability
 from tickerkit.http import HttpClient
 from tickerkit.providers.base import ProviderContext
 from tickerkit.providers.ccxt_provider import (
@@ -329,6 +330,30 @@ class TestDerivatives:
 
         assert derivs[0].open_interest_base is None
         assert any("wrong-unit" in m.reason or "inverse" in m.reason for m in ctx.missing)
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    async def test_zero_open_interest_is_not_reported_as_missing(self) -> None:
+        stub = StubExchange(FULL_HAS, SPOT_MARKETS)
+
+        async def zero_oi(symbol: str) -> dict[str, Any]:
+            return {"symbol": symbol, "openInterestAmount": 0.0, "timestamp": NOW_MS}
+
+        stub.fetch_open_interest = zero_oi  # type: ignore[method-assign]
+        provider, _ctx, http = make_provider(stub)
+
+        derivs = await provider.fetch_derivatives(asset())
+
+        assert derivs[0].open_interest_contracts == 0.0
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    async def test_non_exchange_attribute_ids_are_rejected(self) -> None:
+        provider, _ctx, http = make_provider(StubExchange(FULL_HAS, SPOT_MARKETS))
+        with pytest.raises(UnsupportedCapability):
+            provider._exchange("__loader__")
+        with pytest.raises(UnsupportedCapability):
+            provider._exchange("not-an-exchange")
         await http.aclose()
 
 

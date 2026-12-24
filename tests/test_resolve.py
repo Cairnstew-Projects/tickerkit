@@ -8,6 +8,7 @@ from tickerkit.normalise import (
     book_levels,
     depth_within,
     imbalance_from,
+    path_segment,
     spread_from,
     strip_html,
 )
@@ -28,6 +29,12 @@ from tickerkit.resolve import normalise_query, pick_best_candidate
 )
 def test_normalise_query(raw: str, expected: str) -> None:
     assert normalise_query(raw) == expected
+
+
+def test_path_segment_escapes_traversal_and_delimiters() -> None:
+    assert path_segment("a/b?c") == "a%2Fb%3Fc"
+    assert path_segment("..") == "%2E%2E"
+    assert path_segment(".") == "%2E"
 
 
 def test_pick_best_candidate_prefers_market_cap() -> None:

@@ -115,6 +115,9 @@ class TestFinite:
     def test_rejects_unusable(self, value: object) -> None:
         assert finite(value) is None
 
+    def test_rejects_integer_too_large_for_float(self) -> None:
+        assert finite(10**10000) is None
+
     def test_accepts_numbers_and_numeric_strings(self) -> None:
         assert finite(1.5) == 1.5
         assert finite("1.5") == 1.5

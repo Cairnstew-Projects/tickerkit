@@ -244,9 +244,12 @@ class HttpClient:
         self.source = source
         self._blocked_until = 0.0
         self._views: dict[str, HttpClient] = {}
+        # Provider credentials travel in custom headers (CoinGecko/CMC API keys), which
+        # httpx does not strip on cross-origin redirects. Refuse redirects instead of
+        # forwarding a key to wherever an upstream Location points.
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(config.http_timeout if config else (timeout or 15.0)),
-            follow_redirects=True,
+            follow_redirects=False,
             headers={"User-Agent": "tickerkit/0.1 (+https://github.com/)"},
         )
 

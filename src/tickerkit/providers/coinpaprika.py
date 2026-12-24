@@ -47,6 +47,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, cast
+from urllib.parse import urlencode
 
 from ..capabilities import Capability
 from ..config import Config
@@ -56,7 +57,7 @@ from ..models import (
     Market,
     finite,
 )
-from ..normalise import epoch_s_to_utc, first_link, link_tuple, parse_iso
+from ..normalise import epoch_s_to_utc, first_link, link_tuple, parse_iso, path_segment
 from ..resolve import ResolvedAsset, normalise_query
 from .base import Provider, cache_fetched_at, provenance_for
 
@@ -109,8 +110,6 @@ class CoinPaprikaProvider(Provider):
         return SELF_LIMIT_RPM
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> tuple[Any, str]:
-        from urllib.parse import urlencode
-
         url = f"{BASE_URL}{path}"
         if params:
             clean = {k: v for k, v in params.items() if v is not None}
@@ -184,7 +183,7 @@ class CoinPaprikaProvider(Provider):
                 f"{best.get('rank')} {best['id']}. Also matched: " + ", ".join(rivals),
             )
 
-        url = f"{BASE_URL}/search/?q={symbol}&c=currencies"
+        url = f"{BASE_URL}/search/?{urlencode({'q': symbol, 'c': 'currencies'})}"
         self.ctx.record(
             "resolve:coinpaprika",
             provenance_for(
@@ -227,7 +226,7 @@ class CoinPaprikaProvider(Provider):
         if hit:
             data, url = cast("dict[str, Any]", cached), None
         else:
-            data, url = await self._get(f"/coins/{coin_id}")
+            data, url = await self._get(f"/coins/{path_segment(coin_id)}")
             await self.ctx.remember(cache_key, data, self.ctx.config.cache_ttl * 10)
 
         links = cast("dict[str, Any]", data.get("links") or {})
@@ -288,7 +287,9 @@ class CoinPaprikaProvider(Provider):
         if hit:
             data = cast("dict[str, Any]", cached)
         else:
-            data, url = await self._get(f"/tickers/{coin_id}", {"quotes": quote})
+            data, url = await self._get(
+                f"/tickers/{path_segment(coin_id)}", {"quotes": quote}
+            )
             await self.ctx.remember(cache_key, data)
 
         quotes = cast("dict[str, Any]", data.get("quotes") or {})

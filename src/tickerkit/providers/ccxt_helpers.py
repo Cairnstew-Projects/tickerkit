@@ -1,0 +1,416 @@
+"""Parsing, ranking and pagination helpers for the ccxt provider.
+
+Kept separate from the provider class so the adapter's orchestration and the pure
+record-normalisation logic each have one unit to own. Public/private names used by the
+provider and its tests are re-exported from :mod:`tickerkit.providers.ccxt_provider`.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+from typing import Any, cast
+
+from ..models import HistoryCandle, as_utc, finite
+from ..normalise import bar_issues, epoch_ms_to_utc
+from ..resolve import MarketRef
+
+#: Quote currencies preferred when an exchange lists several *acceptable* pairs. Markets
+#: in EUR/GBP/BTC are filtered out before ranking (see ``_scan_exchange``): selecting one
+#: would mean reporting a foreign-currency number as the target quote.
+_QUOTE_PREFERENCE: tuple[str, ...] = ("USD", "USDT", "USDC", "DAI", "FDUSD")
+
+#: Quote preference for perpetuals.
+#:
+#: Linear, USDT-margined contracts are preferred over inverse (USD:BTC) perps even when
+#: the snapshot's quote currency is USD: a linear contract's ``contractSize`` is the base
+#: amount, so open interest converts unambiguously, whereas an inverse contract's
+#: ``contractSize`` is the *settled* fiat value and would need the inverse conversion.
+_PERP_QUOTE_PREFERENCE: tuple[str, ...] = ("USDT", "USDC", "USD", "BTC")
+
+
+def _exchange_url(exchange: Any) -> str | None:
+    """Best-effort API base URL for provenance.
+
+    ccxt 4.x exposes ``exchange.urls`` as a nested dict (``{"api": {"public": ...}}``)
+    and has no flat ``url`` attribute.
+    """
+    urls: Any = getattr(exchange, "urls", None)
+    if not isinstance(urls, dict):
+        return None
+    entries = cast("dict[object, object]", urls)
+    api = entries.get("api")
+    if isinstance(api, dict):
+        api_entries = cast("dict[object, object]", api)
+        for key in ("public", "private"):
+            value = api_entries.get(key)
+            if isinstance(value, str) and value:
+                return value
+    return None
+
+
+_INTERVAL_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([mhd])\s*$", re.IGNORECASE)
+
+
+def _parse_interval(value: object) -> float | None:
+    """Parse a funding interval into hours.
+
+    ccxt normalises ``fetchFundingRate`` to a string such as ``"8h"`` / ``"4h"``; raw
+    exchange payloads sometimes use minutes or milliseconds instead. Numeric values are
+    only trusted when their unit is unambiguous.
+    """
+    if isinstance(value, str):
+        match = _INTERVAL_RE.match(value)
+        if match is None:
+            return None
+        amount = float(match.group(1))
+        unit = match.group(2).lower()
+        if unit == "m":
+            return amount / 60.0
+        if unit == "d":
+            return amount * 24.0
+        return amount
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        number = float(value)
+        if number <= 0:
+            return None
+        if number > 24 * 60:  # above a day in minutes: clearly milliseconds
+            return number / 3_600_000.0
+        if number <= 24:  # hours
+            return number
+        return number / 60.0  # minutes
+    return None
+
+
+def _funding_interval_hours(raw: dict[str, Any]) -> float | None:
+    """Prefer ccxt's unified ``interval`` string over raw exchange units."""
+    parsed = _parse_interval(raw.get("interval"))
+    if parsed is not None:
+        return parsed
+    info = raw.get("info")
+    if isinstance(info, dict):
+        entries = cast("dict[str, Any]", info)
+        for key in (
+            "interval",
+            "fundingIntervalHours",
+            "fundingInterval",
+            "funding_interval_hours",
+        ):
+            parsed = _parse_interval(entries.get(key))
+            if parsed is not None:
+                return parsed
+    for key in ("fundingIntervalHours", "fundingInterval", "funding_interval_hours"):
+        parsed = _parse_interval(raw.get(key))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _rank_markets(
+    candidates: list[MarketRef], derivatives: bool, quote: str
+) -> list[MarketRef]:
+    """Order candidate markets best-first.
+
+    Perpetuals beat dated futures (a dated future's price converges to spot and its
+    funding/OI are not the perp market's), then the preferred quote currency, then the
+    symbol — so selection is deterministic rather than dependent on dict ordering.
+    """
+    preferences = _PERP_QUOTE_PREFERENCE if derivatives else _QUOTE_PREFERENCE
+
+    def rank(ref: MarketRef) -> tuple[int, int, str]:
+        # swap (perpetual) first, then future, then anything else.
+        kind_rank = {"swap": 0, "future": 1}.get(ref.kind, 2)
+        quote_rank = len(preferences)
+        normalised = ref.quote_currency.upper()
+        if not derivatives and normalised == quote.upper():
+            # Spot: an exact quote-currency match is always the best choice.
+            quote_rank = -1
+        elif normalised in preferences:
+            quote_rank = preferences.index(normalised)
+        return (kind_rank, quote_rank, ref.symbol)
+
+    return sorted(candidates, key=rank)
+
+
+def _prefer_quote(
+    refs: tuple[MarketRef, ...],
+    quote: str,
+    equivalents: frozenset[str] = frozenset(),
+) -> MarketRef | None:
+    """Choose the best market whose quote may stand in for ``quote``.
+
+    Exact matches always win. A configured fiat-equivalent stablecoin is accepted next;
+    anything else returns ``None`` rather than silently relabelling a foreign-currency
+    price. Pass ``equivalents`` from ``Config`` (only meaningful when the target is USD).
+    """
+    if not refs:
+        return None
+    upper_quote = quote.upper()
+    for candidate in refs:
+        if candidate.quote_currency.upper() == upper_quote:
+            return candidate
+    allowed = {q.upper() for q in equivalents}
+    if not allowed:
+        return None
+    for preferred in _QUOTE_PREFERENCE:
+        if preferred not in allowed:
+            continue
+        for candidate in refs:
+            if candidate.quote_currency.upper() == preferred:
+                return candidate
+    # A user-configured stablecoin need not appear in the built-in preference list;
+    # any quote the config declares equivalent is acceptable rather than dropped.
+    for candidate in refs:
+        if candidate.quote_currency.upper() in allowed:
+            return candidate
+    return None
+
+
+# --------------------------------------------------------------------------- history
+
+#: Candles requested per call when a venue does not advertise its own ceiling.
+_DEFAULT_OHLCV_PAGE = 1000
+
+#: ``async (since_ms, limit) -> rows`` — the shape :func:`_paginate_ohlcv` walks.
+OHLCVFetcher = Callable[[int | None, int], Awaitable[list[list[float]]]]
+
+
+def _ohlcv_fetcher(exchange: Any, symbol: str, timeframe: str) -> OHLCVFetcher:
+    """Bind a ccxt exchange's ``fetch_ohlcv`` into the pager's callable shape."""
+
+    async def fetch(since: int | None, limit: int) -> list[list[float]]:
+        rows = await exchange.fetch_ohlcv(symbol, timeframe, since=since, limit=limit)
+        return cast("list[list[float]]", rows)
+
+    return fetch
+
+
+async def _paginate_ohlcv(
+    fetch: OHLCVFetcher,
+    *,
+    interval_ms: int,
+    start_ms: int,
+    end_ms: int,
+    page_limit: int,
+    max_calls: int,
+) -> tuple[list[list[float]], int, bool]:
+    """Walk ``fetch`` forward from ``start_ms`` until ``end_ms`` or ``max_calls``.
+
+    Returns ``(rows, calls, truncated)``. Rows are deduplicated by timestamp; the walk
+    advances by ``interval_ms`` past the newest candle seen, which is what every ccxt
+    exchange expects. ``truncated`` is true only when the loop stopped *because it ran out
+    of calls*, which is the caller's cue that the window is not fully covered.
+    """
+    rows: list[list[float]] = []
+    seen: set[int] = set()
+    calls = 0
+    truncated = False
+    cursor: int | None = start_ms
+    while calls < max_calls:
+        page = await fetch(cursor, page_limit)
+        calls += 1
+        if not page:
+            break
+        newest: int | None = None
+        added = False
+        for row in page:
+            if len(row) < 6:
+                continue
+            timestamp = int(row[0])
+            newest = timestamp if newest is None else max(newest, timestamp)
+            if timestamp not in seen:
+                seen.add(timestamp)
+                rows.append(row)
+                added = True
+        if not added or newest is None:
+            break  # the venue returned no progress; stop rather than spin
+        next_cursor = newest + interval_ms
+        if next_cursor > end_ms:
+            break
+        cursor = next_cursor
+    else:
+        truncated = True
+    return rows, calls, truncated
+
+
+def _valid_ohlcv_row(
+    row: list[float],
+) -> tuple[datetime, float, float, float, float, float] | None:
+    """Parse one ccxt OHLCV row, or ``None`` when it is malformed."""
+    if len(row) < 6:
+        return None
+    ts = epoch_ms_to_utc(row[0])
+    o, h, low_, c, v = (finite(x) for x in row[1:6])
+    if ts is None or o is None or h is None or low_ is None or c is None or v is None:
+        return None
+    if bar_issues(open=o, high=h, low=low_, close=c, volume=v):
+        return None
+    return ts, o, h, low_, c, v
+
+
+def _candles_from_rows(raw: list[list[float]]) -> tuple[list[HistoryCandle], int]:
+    """Convert ccxt ``[[ts, o, h, l, c, v], ...]`` rows into valid history candles.
+
+    Returns ``(candles, dropped)``; a row that is short, non-numeric, or violates the
+    OHLC arithmetic (``high < low``, close outside the range, negative volume) is
+    dropped and counted so the caller can report it.
+    """
+    out: list[HistoryCandle] = []
+    dropped = 0
+    for row in raw:
+        parsed = _valid_ohlcv_row(row)
+        if parsed is None:
+            dropped += 1
+            continue
+        ts, o, h, low_, c, v = parsed
+        out.append(HistoryCandle(timestamp=ts, close=c, open=o, high=h, low=low_, volume=v))
+    return out, dropped
+
+
+def _exchange_max_limit(exchange: Any) -> int:
+    """A venue's advertised per-request candle ceiling, defaulting to 1000."""
+    options = getattr(exchange, "options", None)
+    if isinstance(options, dict):
+        entry = cast("dict[str, Any]", options).get("fetchOHLCV")
+        if isinstance(entry, dict):
+            limit = cast("dict[str, Any]", entry).get("maxLimit")
+            if isinstance(limit, int) and limit > 0:
+                return limit
+    return _DEFAULT_OHLCV_PAGE
+
+
+def _epoch_ms(value: Any) -> int | None:
+    """Aware-UTC datetime to epoch milliseconds, or ``None``."""
+    return int(as_utc(value).timestamp() * 1000) if value is not None else None
+
+
+RecordFetcher = Callable[[int | None, int], Awaitable[list[dict[str, Any]]]]
+
+
+async def _paginate_records(
+    fetch: RecordFetcher,
+    *,
+    start_ms: int,
+    end_ms: int,
+    page_limit: int,
+    max_calls: int,
+    step_ms: int,
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """Walk a timestamped-record endpoint forward from ``start_ms`` until ``end_ms``.
+
+    Mirrors :func:`_paginate_ohlcv`, but for ccxt's funding-rate/open-interest history
+    rows (dicts with a millisecond ``timestamp``). Returns ``(rows, calls, truncated)``;
+    ``truncated`` is true only when the call ceiling stopped the walk before the window
+    was covered. A venue that ignores ``since`` and repeats the same page stops cleanly.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    calls = 0
+    truncated = False
+    cursor: int | None = start_ms
+    while calls < max_calls:
+        page = await fetch(cursor, page_limit)
+        calls += 1
+        if not page:
+            break
+        newest: int | None = None
+        added = False
+        for row in page:
+            timestamp = _record_timestamp_ms(row)
+            if timestamp is None:
+                continue
+            newest = timestamp if newest is None else max(newest, timestamp)
+            if timestamp not in seen:
+                seen.add(timestamp)
+                rows.append(row)
+                added = True
+        if not added or newest is None:
+            break
+        next_cursor = newest + max(1, step_ms)
+        if next_cursor > end_ms:
+            break
+        cursor = next_cursor
+    else:
+        truncated = True
+    return rows, calls, truncated
+
+
+def _record_timestamp_ms(record: dict[str, Any]) -> int | None:
+    """Millisecond timestamp from a ccxt unified record, falling back to raw ``info``."""
+    for value in (record.get("timestamp"),):
+        parsed = _ms_value(value)
+        if parsed is not None:
+            return parsed
+    info = record.get("info")
+    if isinstance(info, dict):
+        entries = cast("dict[str, Any]", info)
+        for key in ("fundingTime", "timestamp", "time"):
+            parsed = _ms_value(entries.get(key))
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _ms_value(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(float(value))
+        except ValueError:
+            return None
+    return None
+
+
+def _record_timestamp(record: dict[str, Any]) -> datetime | None:
+    timestamp = _record_timestamp_ms(record)
+    return epoch_ms_to_utc(timestamp) if timestamp is not None else None
+
+
+def _deriv_page_limit(
+    exchange: Any,
+    key: str,
+    default: int,
+    *,
+    request_limit: int | None = None,
+) -> int:
+    """Per-page ceiling advertised under ``exchange.options[key]['maxLimit']``."""
+    limit = default
+    options = getattr(exchange, "options", None)
+    if isinstance(options, dict):
+        entry = cast("dict[str, Any]", options).get(key)
+        if isinstance(entry, dict):
+            advertised = cast("dict[str, Any]", entry).get("maxLimit")
+            if isinstance(advertised, int) and advertised > 0:
+                limit = advertised
+    if request_limit is not None and request_limit > 0:
+        limit = min(limit, request_limit)
+    return limit
+
+
+__all__ = [
+    "_DEFAULT_OHLCV_PAGE",
+    "_PERP_QUOTE_PREFERENCE",
+    "_QUOTE_PREFERENCE",
+    "OHLCVFetcher",
+    "RecordFetcher",
+    "_candles_from_rows",
+    "_deriv_page_limit",
+    "_epoch_ms",
+    "_exchange_max_limit",
+    "_exchange_url",
+    "_funding_interval_hours",
+    "_ms_value",
+    "_ohlcv_fetcher",
+    "_paginate_ohlcv",
+    "_paginate_records",
+    "_parse_interval",
+    "_prefer_quote",
+    "_rank_markets",
+    "_record_timestamp",
+    "_record_timestamp_ms",
+    "_valid_ohlcv_row",
+]
