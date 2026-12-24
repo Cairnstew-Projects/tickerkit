@@ -30,6 +30,10 @@
         {
           "at": "2026-12-23T23:47:34.52499647Z",
           "outcome": "pending"
+        },
+        {
+          "at": "2026-12-24T23:38:46.222912456Z",
+          "outcome": "pending"
         }
       ]
     },
@@ -320,6 +324,11 @@
       "at": "2026-12-24T00:26:34.156877798Z",
       "sha": "ddddb8b7eaeabf9ed56d233e4d13b9e6c13ed908",
       "ci": "green"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "flow-feature",
+      "at": "2026-12-24T23:38:46.222912456Z"
     }
   ]
 }
