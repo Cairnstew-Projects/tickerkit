@@ -309,6 +309,15 @@ class SQLiteCache:
             self._prune_locked(now, protected_key=key)
             self._conn.commit()
 
+    async def delete(self, key: str) -> bool:
+        """Remove one entry. Returns whether a matching entry existed."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM entries WHERE key = ?", (key,)
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
     async def clear(self) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM entries")

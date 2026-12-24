@@ -354,6 +354,10 @@ snapshot = TickerSnapshot.from_json(open("btc_good_day.json").read())
 hist     = HistoryResult.from_json(open("btc_2021_2024.json").read())
 ```
 
+Saved entries can also be removed one at a time with `delete_snapshot(ticker)` and
+`delete_history(ticker, timeframe, start=..., end=...)`; both return whether an entry
+existed and leave the rest of the cache untouched.
+
 ---
 
 ## Configuration

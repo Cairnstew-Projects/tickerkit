@@ -112,6 +112,10 @@ class QueryCache:
         _ensure_fresh(ticker, snapshot.generated_at, max_age_seconds)
         return snapshot
 
+    async def delete_snapshot(self, ticker: str) -> bool:
+        """Delete a saved snapshot. Returns whether an entry existed."""
+        return await self._db.delete(self._snapshot_key(ticker))
+
     async def snapshot_age_seconds(self, ticker: str) -> float | None:
         """Age of the saved snapshot, or ``None`` when nothing is stored."""
         data = await self.get(self._snapshot_key(ticker))
@@ -159,6 +163,17 @@ class QueryCache:
         history = HistoryResult.from_dict(data)
         _ensure_fresh(ticker, history.generated_at, max_age_seconds)
         return history
+
+    async def delete_history(
+        self,
+        ticker: str,
+        timeframe: str,
+        *,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> bool:
+        """Delete a saved history result for this window. Returns whether it existed."""
+        return await self._db.delete(self._history_key(ticker, timeframe, start, end))
 
     # -- administration -----------------------------------------------------
 

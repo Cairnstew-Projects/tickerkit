@@ -304,6 +304,37 @@ async def test_query_cache_is_a_cache_protocol(tmp_path) -> None:
         qc.close()
 
 
+async def test_query_cache_deletes_one_saved_snapshot(tmp_path) -> None:
+    qc = QueryCache(tmp_path / "queries.sqlite3")
+    try:
+        await qc.save_snapshot("BTC", _snapshot())
+        await qc.save_snapshot("ETH", _snapshot())
+        await qc.set("provider-key", {"v": 1}, -1)
+
+        assert await qc.delete_snapshot("btc") is True
+        assert await qc.load_snapshot("BTC") is None
+        assert await qc.load_snapshot("ETH") is not None
+        assert await qc.get("provider-key") == {"v": 1}
+        assert await qc.delete_snapshot("BTC") is False
+    finally:
+        qc.close()
+
+
+async def test_query_cache_deletes_one_saved_history_window(tmp_path) -> None:
+    qc = QueryCache(tmp_path / "queries.sqlite3")
+    try:
+        hist = _history_result()
+        await qc.save_history("BTC", "1d", start="2024-01-15", history=hist)
+        await qc.save_history("BTC", "1d", start="2023-01-15", history=hist)
+
+        assert await qc.delete_history("btc", "1D", start="2024-01-15") is True
+        assert await qc.load_history("BTC", "1d", start="2024-01-15") is None
+        assert await qc.load_history("BTC", "1d", start="2023-01-15") == hist
+        assert await qc.delete_history("BTC", "1d", start="2024-01-15") is False
+    finally:
+        qc.close()
+
+
 async def test_async_context_manager(tmp_path) -> None:
     async with QueryCache(tmp_path / "q.sqlite3") as qc:
         await qc.save_snapshot("BTC", _snapshot())
