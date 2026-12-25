@@ -304,6 +304,8 @@ that can be committed to git:
 TICKERKIT_CACHE_PATH=tickerkit_cache.sqlite3 tickerkit BTC --summary   # seeds the file
 tickerkit cache stats      # entries / bytes / bounds / expiry breakdown
 tickerkit cache stats --json  # the same stats as machine-readable JSON
+tickerkit cache list       # stored keys with size, TTL and age
+tickerkit cache list --json  # the listing as machine-readable JSON
 tickerkit cache prune      # evict expired + over-budget rows
 tickerkit cache prune --older-than 604800   # also drop immortal rows older than 7 days
 tickerkit cache vacuum     # reclaim file pages (commit a tight artifact)

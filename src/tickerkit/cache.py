@@ -378,6 +378,33 @@ class SQLiteCache:
             "ttl_entries": expired,
         }
 
+    def entries(self) -> list[dict[str, Any]]:
+        """List stored entries (key, bytes, TTL, age), sorted by key, read-only.
+
+        Unlike :meth:`get`, this does not bump LRU recency or delete expired rows.
+        ``expires_in_seconds`` is ``None`` for immortal (``ttl < 0``) entries.
+        """
+        now = _now_ms()
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT key, LENGTH(payload) AS bytes, ttl, stored_ms
+                   FROM entries ORDER BY key"""
+            ).fetchall()
+        return [
+            {
+                "key": row["key"],
+                "bytes": row["bytes"],
+                "ttl": row["ttl"],
+                "age_seconds": max(0.0, (now - row["stored_ms"]) / 1000.0),
+                "expires_in_seconds": (
+                    None
+                    if row["ttl"] < 0
+                    else max(0.0, (row["stored_ms"] + row["ttl"] * 1000.0 - now) / 1000.0)
+                ),
+            }
+            for row in rows
+        ]
+
     def vacuum(self) -> None:
         """Reclaim file pages. Mostly useful before committing a large cache to git."""
         with self._lock:
