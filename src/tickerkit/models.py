@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 #: Current wire-schema version. Bump on any additive or behavioural shape change so a
 #: consumer can tell a payload written by an older release from a current one.
-SCHEMA_VERSION = "1.3"
+SCHEMA_VERSION = "1.4"
 
 #: ``HistorySeries.kind`` values for the optional derivatives-history series.
 DERIVATIVE_HISTORY_KINDS: frozenset[str] = frozenset(
@@ -443,6 +443,24 @@ class ConsensusCandle:
     n: int = 0
     #: (max close - min close) / median close across sources, in percent; ``None`` for n=1.
     spread_pct: float | None = None
+    #: Per-field count of sources that supplied a non-None value in this interval.
+    field_coverage: dict[str, int] = field(default_factory=dict)
+    #: Per-field (max - min) / median * 100 across contributing sources; ``None`` when
+    #: fewer than two sources supplied that field or its median is non-positive.
+    field_dispersion_pct: dict[str, float | None] = field(default_factory=dict)
+
+    @property
+    def source_count(self) -> int:
+        """Number of sources backing this interval (alias of ``n``)."""
+        return self.n
+
+    def _json_hook(self) -> dict[str, Any]:
+        """Expose ``source_count`` alongside ``n`` in JSON payloads."""
+        out: dict[str, Any] = {
+            f.name: jsonify(getattr(self, f.name)) for f in fields(self)
+        }
+        out["source_count"] = self.source_count
+        return out
 
 
 @dataclass(frozen=True, slots=True)

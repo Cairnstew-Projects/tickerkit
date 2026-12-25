@@ -387,7 +387,8 @@ it actually covered, and diverging sources are reported, never averaged.
 result = await tickerkit.aget_history("BTC", timeframe="1d",
                                       start="2017-01-01", end="2024-01-01")
 result.consensus.method                    # "median" / "median_outlier_trimmed"
-result.consensus.candles[-1]               # ConsensusCandle(timestamp, close, sources, n)
+result.consensus.candles[-1]               # ConsensusCandle(timestamp, close, sources, n,
+                                           #   spread_pct, field_coverage, field_dispersion_pct)
 result.series                              # one HistorySeries per source
 ```
 
@@ -406,7 +407,12 @@ How sources combine:
   median is excluded and recorded as a `history_source_outlier` discrepancy. A consensus
   resting on a single surviving series — or one where every source looked anomalous, so
   no defensible trim exists (`median_disputed`) — is marked `low_confidence` and recorded
-  as `history_consensus_low_confidence`, mirroring the snapshot path.
+  as `history_consensus_low_confidence`, mirroring the snapshot path. Each consensus candle
+  also carries `source_count` (alias of `n`), per-field `field_coverage` counts of sources
+  that supplied each of `open`/`high`/`low`/`close`/`volume`, and per-field
+  `field_dispersion_pct` (`(max - min) / median * 100`, `None` when fewer than two sources
+  supplied the field or its median is non-positive); these appear in `--history --json`
+  without changing the candle values.
 - **Close-only aggregators** (CoinGecko `market_chart/range`, DefiLlama `chart`) never
   build the series — they audit it, and a systematic deviation from the consensus is
   recorded as a `history_reference_vs_consensus` discrepancy.
@@ -556,7 +562,8 @@ HistoryResult
 │                 kind ("ohlcv" | "price" | derivative kinds), candles[HistoryCandle],
 │                 coverage, provenance
 ├── consensus     (optional) timeframe, quote_currency, method, inputs,
-│                 candles[ConsensusCandle{timestamp, o/h/l/c/volume, sources, n, spread_pct}],
+│                 candles[ConsensusCandle{timestamp, o/h/l/c/volume, sources, n,
+│                 source_count, spread_pct, field_coverage, field_dispersion_pct}],
 │                 deviations_pct, coverage
 ├── asset_metadata  (optional) quote_currency, as_of, market_cap, fdv,
 │                 market_cap_series[MarketCapPoint{timestamp, market_cap}], provenance

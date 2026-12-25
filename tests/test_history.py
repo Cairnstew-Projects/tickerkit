@@ -24,9 +24,12 @@ from tickerkit.history import (
     normalise_candles,
 )
 from tickerkit.models import (
+    DataQuality,
     HistoryCandle,
     HistoryRequest,
+    HistoryResult,
     HistorySeries,
+    Identity,
     utcnow,
 )
 
@@ -246,6 +249,65 @@ class TestHistoryConsensus:
         assert consensus is not None
         # (101 - 100) / median(100.5) * 100, not a plain 1% of either leg.
         assert consensus.candles[0].spread_pct == pytest.approx(0.995, abs=0.01)
+
+    def test_per_bar_source_coverage_and_field_dispersion(self) -> None:
+        day = _days(1)[0]
+        a = _series(
+            "ccxt:binance",
+            [
+                HistoryCandle(
+                    timestamp=day,
+                    open=100.0,
+                    high=110.0,
+                    low=90.0,
+                    close=100.0,
+                    volume=10.0,
+                )
+            ],
+        )
+        b = _series(
+            "ccxt:okx",
+            [
+                HistoryCandle(
+                    timestamp=day,
+                    open=102.0,
+                    high=112.0,
+                    low=92.0,
+                    close=101.0,
+                )
+            ],
+        )
+        consensus, _ = build_history_consensus([a, b], Config(), _request())
+        assert consensus is not None
+        candle = consensus.candles[0]
+        assert candle.close == pytest.approx(100.5)
+        assert candle.open == pytest.approx(101.0)
+        assert candle.high == pytest.approx(111.0)
+        assert candle.low == pytest.approx(91.0)
+        assert candle.volume == pytest.approx(10.0)
+        assert candle.source_count == 2
+        assert candle.field_coverage == {
+            "open": 2,
+            "high": 2,
+            "low": 2,
+            "close": 2,
+            "volume": 1,
+        }
+        assert candle.field_dispersion_pct["close"] == candle.spread_pct
+        assert candle.field_dispersion_pct["open"] == pytest.approx(200.0 / 101.0)
+        assert candle.field_dispersion_pct["volume"] is None
+
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=_request(),
+            data_quality=DataQuality(),
+            consensus=consensus,
+        )
+        payload = result.to_dict()["consensus"]["candles"][0]
+        assert payload["source_count"] == 2
+        assert payload["field_coverage"] == candle.field_coverage
+        assert payload["field_dispersion_pct"]["open"] == candle.field_dispersion_pct["open"]
+        assert HistoryResult.from_dict(result.to_dict()) == result
 
     def test_price_kind_is_never_a_consensus_input(self) -> None:
         ohlcv = _series("ccxt:binance", [_candle(m, 100.0) for m in _days(1, 2)])

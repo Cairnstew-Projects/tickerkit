@@ -270,20 +270,36 @@ def build_history_consensus(
             continue
         closes = [c.close for c in members.values()]
         centre = statistics.median(closes)
-        spread = None
-        if len(closes) > 1 and centre > 0:
-            spread = (max(closes) - min(closes)) / centre * 100.0
+        field_medians: dict[str, float | None] = {}
+        field_coverage: dict[str, int] = {}
+        field_dispersion_pct: dict[str, float | None] = {}
+        for field_name in ("open", "high", "low", "close", "volume"):
+            present = [
+                value
+                for candle in members.values()
+                if (value := getattr(candle, field_name)) is not None
+            ]
+            field_coverage[field_name] = len(present)
+            med = _median(present)
+            field_medians[field_name] = med
+            field_dispersion_pct[field_name] = (
+                (max(present) - min(present)) / med * 100.0
+                if len(present) > 1 and med is not None and med > 0
+                else None
+            )
         candles.append(
             ConsensusCandle(
                 timestamp=timestamp,
                 close=centre,
-                open=_median([c.open for c in members.values()]),
-                high=_median([c.high for c in members.values()]),
-                low=_median([c.low for c in members.values()]),
-                volume=_median([c.volume for c in members.values()]),
+                open=field_medians["open"],
+                high=field_medians["high"],
+                low=field_medians["low"],
+                volume=field_medians["volume"],
                 sources=tuple(sorted(members)),
                 n=len(members),
-                spread_pct=spread,
+                spread_pct=field_dispersion_pct["close"],
+                field_coverage=field_coverage,
+                field_dispersion_pct=field_dispersion_pct,
             )
         )
 
