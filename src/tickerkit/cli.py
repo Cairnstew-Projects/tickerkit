@@ -461,7 +461,7 @@ def _build_cache_parser() -> argparse.ArgumentParser:
         "action",
         nargs="?",
         default="stats",
-        choices=["stats", "prune", "clear", "vacuum"],
+        choices=["stats", "list", "prune", "clear", "vacuum"],
         help="what to do (default: stats)",
     )
     parser.add_argument(
@@ -505,6 +505,24 @@ def _run_cache(argv: list[str]) -> int:
             cache.vacuum()
         elif args.action == "prune":
             cache.prune(older_than_seconds=args.older_than)
+        if args.action == "list":
+            entries = cache.entries()
+            if args.json:
+                print(json.dumps(entries, indent=2, sort_keys=True))
+            elif not entries:
+                print(f"(no entries in {path})")
+            else:
+                for row in entries:
+                    expiry = (
+                        "immortal"
+                        if row["expires_in_seconds"] is None
+                        else f"expires in {row['expires_in_seconds']:.0f}s"
+                    )
+                    print(
+                        f"{row['key']}  {row['bytes']}B  ttl={row['ttl']:g}  "
+                        f"age={row['age_seconds']:.0f}s  {expiry}"
+                    )
+            return 0
         stats = cache.stats()
         if args.json:
             print(json.dumps(stats, indent=2, sort_keys=True))

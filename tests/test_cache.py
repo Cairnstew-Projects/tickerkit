@@ -375,6 +375,32 @@ def test_cli_cache_respects_configured_limits(
         cache.close()
 
 
+def test_cli_cache_list_shows_keys_and_supports_json(tmp_path, capsys) -> None:
+    """Cache list exposes what is stored, sorted by key, without bumping LRU recency."""
+    from tickerkit import cli
+
+    path = tmp_path / "cache.sqlite3"
+    cache = SQLiteCache(path)
+    try:
+        asyncio.run(cache.set("z:live", {"v": 1}, ttl=60))
+        asyncio.run(cache.set("a:saved", {"v": 2}, ttl=-1))
+    finally:
+        cache.close()
+
+    assert cli.main(["cache", "list", "--path", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "a:saved" in out and "immortal" in out
+    assert "z:live" in out and "expires in" in out
+    assert out.index("a:saved") < out.index("z:live")
+
+    assert cli.main(["cache", "list", "--json", "--path", str(path)]) == 0
+    entries = json.loads(capsys.readouterr().out)
+    assert [row["key"] for row in entries] == ["a:saved", "z:live"]
+    assert entries[0]["expires_in_seconds"] is None
+    assert entries[1]["expires_in_seconds"] is not None
+    assert entries[1]["bytes"] > 0
+
+
 def test_cli_cache_stats_json_reports_the_stats_dict(tmp_path, capsys) -> None:
     """Scripts can read cache stats as JSON instead of scraping the human line."""
     from tickerkit import cli
