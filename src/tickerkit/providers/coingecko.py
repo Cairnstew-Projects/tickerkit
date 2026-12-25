@@ -480,7 +480,7 @@ class CoinGeckoProvider(Provider):
                 continue
             timestamp = epoch_ms_to_utc(pair[0])
             price = finite(pair[1])
-            if timestamp is None or price is None:
+            if timestamp is None or price is None or price <= 0:
                 continue
             # total_volumes is a rolling 24h figure, not a per-interval volume, so it is
             # deliberately not attached here: it would be a number of the wrong kind.

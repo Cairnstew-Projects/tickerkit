@@ -487,7 +487,7 @@ class DefiLlamaProvider(Provider):
                 confidence = finite(record.get("confidence"))
             timestamp = epoch_s_to_utc(record.get("timestamp"))
             price = finite(record.get("price"))
-            if timestamp is None or price is None:
+            if timestamp is None or price is None or price <= 0:
                 continue
             candles.append(HistoryCandle(timestamp=timestamp, close=price))
         ordered = normalise_candles(candles, request, align=True)

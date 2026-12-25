@@ -207,6 +207,21 @@ class TestConcurrencyIsBounded:
         kit = _kit(Config(cache_enabled=False, max_concurrency=2), providers=(counting,))
         await kit.get_tickers([f"C{i}" for i in range(6)], concurrency=0)
         assert counting.peak <= 2
+        assert await kit.get_tickers(["BTC"], concurrency=float("inf"))
+
+    async def test_non_finite_or_negative_numeric_overrides_fall_back(
+        self, counting: type[CountingProvider]
+    ) -> None:
+        """Bad override values must not reach timedelta/Decimal thresholds."""
+        config = Config(cache_enabled=False, outlier_pct=5.0, stale_seconds=120.0)
+        kit = _kit(config, providers=(counting,))
+        resolved = kit._config_for(
+            {"outlier_pct": float("nan"), "stale_seconds": float("inf")}
+        )
+        assert resolved is config
+        resolved = kit._config_for({"outlier_pct": -1.0, "stale_seconds": -5.0})
+        assert resolved is config
+        assert await kit.get_ticker("BTC", outlier_pct=float("inf"), stale_seconds=float("nan"))
 
     async def test_batch_is_faster_than_a_serial_sweep(
         self, counting: type[CountingProvider]
@@ -584,6 +599,17 @@ class TestCommandLine:
 
         with pytest.raises(SystemExit) as exc_info:
             cli.main(["BTC", "--timeout", value])
+        assert exc_info.value.code == 2
+
+    @pytest.mark.parametrize("flag", ["--outlier-pct", "--stale-seconds"])
+    @pytest.mark.parametrize("value", ["-1", "nan", "inf"])
+    def test_threshold_flags_reject_negative_or_non_finite_values(
+        self, flag: str, value: str
+    ) -> None:
+        from tickerkit import cli
+
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main(["BTC", flag, value])
         assert exc_info.value.code == 2
 
     def test_metrics_is_a_bare_object_for_one_ticker(

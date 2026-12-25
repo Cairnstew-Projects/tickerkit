@@ -303,108 +303,11 @@ def rows_to_csv(rows: Sequence[Mapping[str, Any]]) -> str:
 def to_records(snap: TickerSnapshot) -> dict[str, list[dict[str, Any]]]:
     """Normalised row lists for the tabular sections — no pandas required.
 
-    Keys mirror :meth:`TickerSnapshot.to_dataframes`, but these are plain dicts so a
-    pipeline can consume them without importing pandas. Every row that has a provenance
-    object carries its ``source``/``fetched_at``; ``trades`` do not, because
-    :class:`~tickerkit.models.Trade` has no provenance of its own.
+    Delegates to :meth:`tickerkit.models.TickerSnapshot.to_records`, so the snapshot
+    and DataFrame projections share one row schema. Every row carrying provenance
+    exposes its ``source``/``fetched_at`` (and ``cached`` on venues).
     """
-    records: dict[str, list[dict[str, Any]]] = {}
-
-    records["venues"] = [
-        {
-            "exchange": v.exchange,
-            "symbol": v.symbol,
-            "quote_currency": v.quote_currency,
-            "bid": v.bid,
-            "ask": v.ask,
-            "last": v.last,
-            "mid": v.mid,
-            "spread": v.spread,
-            "spread_bps": v.spread_bps,
-            "volume_24h_base": v.volume_24h_base,
-            "volume_24h_quote": v.volume_24h_quote,
-            "timestamp": v.timestamp,
-            "timestamp_missing": v.timestamp_missing,
-            "is_stale": v.is_stale,
-            "is_outlier": v.is_outlier,
-            "is_excluded": v.is_excluded,
-            "deviation_pct": v.deviation_pct,
-            "deviation_bps": v.deviation_bps,
-            "source": v.provenance.source if v.provenance else None,
-            "fetched_at": v.provenance.fetched_at if v.provenance else None,
-        }
-        for v in snap.venues
-    ]
-
-    records["orderbooks"] = [
-        {
-            "exchange": b.exchange,
-            "symbol": b.symbol,
-            "best_bid": b.best_bid,
-            "best_ask": b.best_ask,
-            "mid": b.mid,
-            "spread_bps": b.spread_bps,
-            "bid_depth_base": b.bid_depth_base,
-            "ask_depth_base": b.ask_depth_base,
-            "imbalance": b.imbalance,
-            "levels_bid": len(b.bids),
-            "levels_ask": len(b.asks),
-            "timestamp": b.timestamp,
-            "source": b.provenance.source if b.provenance else None,
-            "fetched_at": b.provenance.fetched_at if b.provenance else None,
-        }
-        for b in snap.orderbooks
-    ]
-
-    records["trades"] = [
-        {
-            "exchange": t.exchange,
-            "symbol": t.symbol,
-            "timestamp": t.timestamp,
-            "price": t.price,
-            "amount": t.amount,
-            "side": t.side,
-            "trade_id": t.trade_id,
-        }
-        for t in snap.trades
-    ]
-
-    ohlcv: list[dict[str, Any]] = []
-    for series in snap.ohlcv:
-        for candle in series.candles:
-            ohlcv.append({
-                "exchange": series.exchange,
-                "symbol": series.symbol,
-                "timeframe": series.timeframe,
-                "timestamp": candle.timestamp,
-                "open": candle.open,
-                "high": candle.high,
-                "low": candle.low,
-                "close": candle.close,
-                "volume": candle.volume,
-                "source": series.provenance.source if series.provenance else None,
-                "fetched_at": series.provenance.fetched_at if series.provenance else None,
-            })
-    records["ohlcv"] = ohlcv
-
-    records["derivatives"] = [
-        {
-            "exchange": d.exchange,
-            "symbol": d.symbol,
-            "contract_type": d.contract_type,
-            "funding_rate": d.funding_rate,
-            "funding_rate_pct": d.funding_rate_pct,
-            "open_interest_quote": d.open_interest_quote,
-            "mark_price": d.mark_price,
-            "index_price": d.index_price,
-            "basis": d.basis,
-            "timestamp": d.timestamp,
-            "source": d.provenance.source if d.provenance else None,
-            "fetched_at": d.provenance.fetched_at if d.provenance else None,
-        }
-        for d in snap.derivatives
-    ]
-    return records
+    return snap.to_records()
 
 
 def flat_metrics(snap: TickerSnapshot) -> dict[str, Any]:
