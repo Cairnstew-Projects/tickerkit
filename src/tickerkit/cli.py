@@ -45,14 +45,30 @@ def _section_list(value: str) -> tuple[str, ...]:
     return names
 
 
-def _positive_float(value: str) -> float:
-    """Parse a finite, strictly positive float for CLI options like ``--timeout``."""
+def _finite_float(value: str) -> float:
+    """Parse a finite float for CLI options shared across commands."""
     try:
         parsed = float(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"not a number: {value!r}") from exc
-    if not math.isfinite(parsed) or parsed <= 0:
+    if not math.isfinite(parsed):
+        raise argparse.ArgumentTypeError("must be a finite number")
+    return parsed
+
+
+def _positive_float(value: str) -> float:
+    """Parse a finite, strictly positive float for CLI options like ``--timeout``."""
+    parsed = _finite_float(value)
+    if parsed <= 0:
         raise argparse.ArgumentTypeError("must be a finite number greater than 0")
+    return parsed
+
+
+def _non_negative_float(value: str) -> float:
+    """Parse a finite, non-negative float for threshold options."""
+    parsed = _finite_float(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be a finite number greater than or equal to 0")
     return parsed
 
 
@@ -144,10 +160,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--coingecko-id", default=None, help="force a CoinGecko id")
     parser.add_argument("--defillama-slug", default=None, help="force a DefiLlama slug")
     parser.add_argument(
-        "--outlier-pct", type=float, default=None, help="outlier threshold, percent"
+        "--outlier-pct",
+        type=_non_negative_float,
+        default=None,
+        help="outlier threshold, percent",
     )
     parser.add_argument(
-        "--stale-seconds", type=float, default=None, help="staleness threshold, seconds"
+        "--stale-seconds",
+        type=_non_negative_float,
+        default=None,
+        help="staleness threshold, seconds",
     )
     parser.add_argument(
         "--timeout",

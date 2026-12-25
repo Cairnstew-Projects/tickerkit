@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import datetime
@@ -1051,7 +1052,13 @@ def _as_tuple(value: object) -> tuple[str, ...] | None:
 
 
 def _as_float(value: object) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
 
 
 def _as_int(value: object) -> int | None:
@@ -1061,7 +1068,7 @@ def _as_int(value: object) -> int | None:
     if isinstance(value, int):
         return value if value > 0 else None
     if isinstance(value, float):
-        return int(value) if value > 0 else None
+        return int(value) if math.isfinite(value) and value > 0 else None
     return None
 
 

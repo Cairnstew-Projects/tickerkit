@@ -206,6 +206,37 @@ class TestCoinGeckoHistory:
         await http.aclose()
 
     @pytest.mark.asyncio
+    @respx.mock
+    async def test_non_positive_price_points_are_dropped(self) -> None:
+        respx.get(f"{PRO_ROOT}/coins/bitcoin/market_chart/range").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "prices": [
+                        [START_MS, 0.0],
+                        [START_MS + DAY_MS, 42000.0],
+                        [START_MS + 2 * DAY_MS, -1.0],
+                    ]
+                },
+            )
+        )
+        _config, http, ctx = _context(
+            Config(cache_enabled=False, max_retries=0, coingecko_pro_api_key="k")
+        )
+        provider = CoinGeckoProvider(ctx)
+        asset = ResolvedAsset(query="BTC", symbol="BTC", coingecko_id="bitcoin")
+        request = _request(
+            start=datetime(2024, 1, 1, tzinfo=UTC),
+            end=datetime(2024, 1, 4, tzinfo=UTC),
+        )
+
+        series = await provider.fetch_history(asset, request)
+
+        assert [c.close for c in series[0].candles] == [42000.0]
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    @respx.mock
     async def test_unresolved_asset_yields_nothing(self) -> None:
         _config, http, ctx = _context()
         provider = CoinGeckoProvider(ctx)
@@ -269,6 +300,34 @@ class TestDefiLlamaHistory:
 
         assert await provider.fetch_history(asset, _request()) == ()
         assert any("history.1d" in m.field for m in ctx.missing)
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_non_positive_price_points_are_dropped(self) -> None:
+        respx.get(url__startswith=f"{COINS_BASE_URL}/chart/").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "coins": {
+                        "coingecko:bitcoin": {
+                            "prices": [
+                                {"timestamp": 1704067200, "price": 0.0},
+                                {"timestamp": 1704153600, "price": 42000.0},
+                                {"timestamp": 1704240000, "price": -1.0},
+                            ]
+                        }
+                    }
+                },
+            )
+        )
+        _config, http, ctx = _context()
+        provider = DefiLlamaProvider(ctx)
+        asset = ResolvedAsset(query="BTC", symbol="BTC", coingecko_id="bitcoin")
+
+        series = await provider.fetch_history(asset, _request())
+
+        assert [c.close for c in series[0].candles] == [42000.0]
         await http.aclose()
 
 

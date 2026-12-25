@@ -162,6 +162,15 @@ class TestDataFrames:
         assert frame["source"].notna().all()
         assert frame["fetched_at"].notna().all()
 
+    def test_records_and_frames_share_one_projection(self) -> None:
+        snap = rich_snapshot()
+        records = snap.to_records()
+        frames = snap.to_dataframes()
+        assert list(frames["venues"].columns) == list(records["venues"][0])
+        assert records["venues"][0]["cached"] is False
+        assert [row["source"] for row in records["ohlcv"]] == ["coingecko:/coins/markets"]
+        assert frames["orderbook"].to_dict("records") == records["orderbooks"]
+
 
 class TestConfig:
     def test_defaults(self) -> None:

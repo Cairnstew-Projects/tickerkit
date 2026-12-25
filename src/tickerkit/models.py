@@ -947,83 +947,135 @@ class TickerSnapshot:
         """Parse JSON produced by :meth:`to_json` back into a snapshot object."""
         return cls.from_dict(json.loads(text))
 
-    def to_dataframes(self) -> dict[str, pd.DataFrame]:
-        """Pandas views. Pandas is imported lazily so the core path stays light."""
-        import pandas as pd
+    def to_records(self) -> dict[str, list[dict[str, Any]]]:
+        """Normalised row lists for the tabular sections — no pandas required.
 
-        frames: dict[str, pd.DataFrame] = {}
+        Keys mirror :meth:`to_dataframes`; rows carrying provenance include the
+        ``source``/``fetched_at`` pair (and ``cached`` on venues).
+        """
+        records: dict[str, list[dict[str, Any]]] = {}
 
-        if self.venues:
-            frames["venues"] = pd.DataFrame(
-                [
-                    {
-                        "exchange": v.exchange,
-                        "symbol": v.symbol,
-                        "quote_currency": v.quote_currency,
-                        "bid": v.bid,
-                        "ask": v.ask,
-                        "last": v.last,
-                        "mid": v.mid,
-                        "spread": v.spread,
-                        "spread_bps": v.spread_bps,
-                        "volume_24h_base": v.volume_24h_base,
-                        "volume_24h_quote": v.volume_24h_quote,
-                        "timestamp": v.timestamp,
-                        "timestamp_missing": v.timestamp_missing,
-                        "is_stale": v.is_stale,
-                        "is_outlier": v.is_outlier,
-                        "is_excluded": v.is_excluded,
-                        "deviation_pct": v.deviation_pct,
-                        "deviation_bps": v.deviation_bps,
-                        "source": v.provenance.source if v.provenance else None,
-                        "cached": v.provenance.cached if v.provenance else None,
-                        "fetched_at": v.provenance.fetched_at if v.provenance else None,
-                    }
-                    for v in self.venues
-                ]
-            )
+        records["venues"] = [
+            {
+                "exchange": v.exchange,
+                "symbol": v.symbol,
+                "quote_currency": v.quote_currency,
+                "bid": v.bid,
+                "ask": v.ask,
+                "last": v.last,
+                "mid": v.mid,
+                "spread": v.spread,
+                "spread_bps": v.spread_bps,
+                "volume_24h_base": v.volume_24h_base,
+                "volume_24h_quote": v.volume_24h_quote,
+                "timestamp": v.timestamp,
+                "timestamp_missing": v.timestamp_missing,
+                "is_stale": v.is_stale,
+                "is_outlier": v.is_outlier,
+                "is_excluded": v.is_excluded,
+                "deviation_pct": v.deviation_pct,
+                "deviation_bps": v.deviation_bps,
+                "source": v.provenance.source if v.provenance else None,
+                "cached": v.provenance.cached if v.provenance else None,
+                "fetched_at": v.provenance.fetched_at if v.provenance else None,
+            }
+            for v in self.venues
+        ]
 
-        if self.trades:
-            frames["trades"] = pd.DataFrame(
-                [
-                    {
-                        "exchange": t.exchange,
-                        "symbol": t.symbol,
-                        "timestamp": t.timestamp,
-                        "price": t.price,
-                        "amount": t.amount,
-                        "side": t.side,
-                        "trade_id": t.trade_id,
-                    }
-                    for t in self.trades
-                ]
-            ).sort_values("timestamp", ascending=False)
+        records["orderbooks"] = [
+            {
+                "exchange": b.exchange,
+                "symbol": b.symbol,
+                "best_bid": b.best_bid,
+                "best_ask": b.best_ask,
+                "mid": b.mid,
+                "spread": b.spread,
+                "spread_bps": b.spread_bps,
+                "bid_depth_base": b.bid_depth_base,
+                "ask_depth_base": b.ask_depth_base,
+                "imbalance": b.imbalance,
+                "levels_bid": len(b.bids),
+                "levels_ask": len(b.asks),
+                "timestamp": b.timestamp,
+                "source": b.provenance.source if b.provenance else None,
+                "fetched_at": b.provenance.fetched_at if b.provenance else None,
+            }
+            for b in self.orderbooks
+        ]
 
-        ohlcv_rows: list[dict[str, Any]] = []
+        records["trades"] = [
+            {
+                "exchange": t.exchange,
+                "symbol": t.symbol,
+                "timestamp": t.timestamp,
+                "price": t.price,
+                "amount": t.amount,
+                "side": t.side,
+                "trade_id": t.trade_id,
+            }
+            for t in self.trades
+        ]
+
+        ohlcv: list[dict[str, Any]] = []
         for series in self.ohlcv:
             for candle in series.candles:
-                ohlcv_rows.append(
-                    {
-                        "exchange": series.exchange,
-                        "symbol": series.symbol,
-                        "timeframe": series.timeframe,
-                        "timestamp": candle.timestamp,
-                        "open": candle.open,
-                        "high": candle.high,
-                        "low": candle.low,
-                        "close": candle.close,
-                        "volume": candle.volume,
-                    }
-                )
-        if ohlcv_rows:
-            ohlcv_frame = pd.DataFrame(ohlcv_rows)
+                ohlcv.append({
+                    "exchange": series.exchange,
+                    "symbol": series.symbol,
+                    "timeframe": series.timeframe,
+                    "timestamp": candle.timestamp,
+                    "open": candle.open,
+                    "high": candle.high,
+                    "low": candle.low,
+                    "close": candle.close,
+                    "volume": candle.volume,
+                    "source": series.provenance.source if series.provenance else None,
+                    "fetched_at": series.provenance.fetched_at if series.provenance else None,
+                })
+        records["ohlcv"] = ohlcv
+
+        records["derivatives"] = [
+            {
+                "exchange": d.exchange,
+                "symbol": d.symbol,
+                "contract_type": d.contract_type,
+                "funding_rate": d.funding_rate,
+                "funding_rate_pct": d.funding_rate_pct,
+                "open_interest_quote": d.open_interest_quote,
+                "mark_price": d.mark_price,
+                "index_price": d.index_price,
+                "basis": d.basis,
+                "timestamp": d.timestamp,
+                "source": d.provenance.source if d.provenance else None,
+                "fetched_at": d.provenance.fetched_at if d.provenance else None,
+            }
+            for d in self.derivatives
+        ]
+        return records
+
+    def to_dataframes(self) -> dict[str, pd.DataFrame]:
+        """Pandas views built from :meth:`to_records`; pandas imported lazily."""
+        import pandas as pd
+
+        records = self.to_records()
+        frames: dict[str, pd.DataFrame] = {}
+
+        if records["venues"]:
+            frames["venues"] = pd.DataFrame(records["venues"])
+
+        if records["trades"]:
+            frames["trades"] = pd.DataFrame(records["trades"]).sort_values(  # type: ignore[reportUnknownMemberType]
+                "timestamp", ascending=False
+            )
+
+        if records["ohlcv"]:
+            ohlcv_frame = pd.DataFrame(records["ohlcv"])
             # pandas' own stubs declare set_index(keys: Unknown), which trips
             # reportUnknownMemberType regardless of the argument; the result is a
             # DataFrame either way.
-            indexed = ohlcv_frame.set_index("timestamp")  # type: ignore[reportUnknownMemberType]
-            frames["ohlcv"] = indexed
+            frames["ohlcv"] = ohlcv_frame.set_index("timestamp")  # type: ignore[reportUnknownMemberType]
 
-        if self.orderbooks:
+        if records["orderbooks"]:
             depth_rows: list[dict[str, Any]] = []
             for book in self.orderbooks:
                 for band in book.depth_quote_within:
@@ -1043,45 +1095,10 @@ class TickerSnapshot:
             if depth_rows:
                 frames["orderbook_depth"] = pd.DataFrame(depth_rows)
 
-            frames["orderbook"] = pd.DataFrame(
-                [
-                    {
-                        "exchange": b.exchange,
-                        "symbol": b.symbol,
-                        "best_bid": b.best_bid,
-                        "best_ask": b.best_ask,
-                        "mid": b.mid,
-                        "spread": b.spread,
-                        "spread_bps": b.spread_bps,
-                        "bid_depth_base": b.bid_depth_base,
-                        "ask_depth_base": b.ask_depth_base,
-                        "imbalance": b.imbalance,
-                        "levels_bid": len(b.bids),
-                        "levels_ask": len(b.asks),
-                        "timestamp": b.timestamp,
-                    }
-                    for b in self.orderbooks
-                ]
-            )
+            frames["orderbook"] = pd.DataFrame(records["orderbooks"])
 
-        if self.derivatives:
-            frames["derivatives"] = pd.DataFrame(
-                [
-                    {
-                        "exchange": d.exchange,
-                        "symbol": d.symbol,
-                        "contract_type": d.contract_type,
-                        "funding_rate": d.funding_rate,
-                        "funding_rate_pct": d.funding_rate_pct,
-                        "open_interest_quote": d.open_interest_quote,
-                        "mark_price": d.mark_price,
-                        "index_price": d.index_price,
-                        "basis": d.basis,
-                        "timestamp": d.timestamp,
-                    }
-                    for d in self.derivatives
-                ]
-            )
+        if records["derivatives"]:
+            frames["derivatives"] = pd.DataFrame(records["derivatives"])
 
         return frames
 
