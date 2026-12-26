@@ -17,6 +17,7 @@ import asyncio
 import json
 import math
 import sys
+from pathlib import Path
 from typing import Any
 
 from . import __version__, aget_history, aget_tickers
@@ -78,7 +79,16 @@ def build_parser() -> argparse.ArgumentParser:
         description="Fetch a complete, provenance-tracked snapshot for a crypto ticker.",
     )
     parser.add_argument(
-        "ticker", nargs="+", metavar="TICKER", help="e.g. BTC, ETH, SOL, BTC/USDT"
+        "ticker", nargs="*", metavar="TICKER", help="e.g. BTC, ETH, SOL, BTC/USDT"
+    )
+    parser.add_argument(
+        "--tickers-file",
+        default=None,
+        metavar="PATH",
+        help=(
+            "read additional tickers from a file, one per line "
+            "(blank lines and # comments ignored)"
+        ),
     )
     parser.add_argument(
         "--history",
@@ -563,11 +573,37 @@ def _run_cache(argv: list[str]) -> int:
     return 0
 
 
+def _read_tickers_file(path: str) -> list[str]:
+    """Read tickers from a file, one per line, ignoring blanks and ``#`` comments."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"cannot read tickers file {path!r}: {exc}") from exc
+    tickers: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#"):
+            tickers.append(line)
+    return tickers
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["cache"]:
         return _run_cache(argv[1:])
     args = build_parser().parse_args(argv)
+    if args.tickers_file is not None:
+        try:
+            args.ticker = [*args.ticker, *_read_tickers_file(args.tickers_file)]
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+    if not args.ticker:
+        print(
+            "give at least one TICKER or a --tickers-file with at least one entry",
+            file=sys.stderr,
+        )
+        return 2
     try:
         return asyncio.run(_run(args))
     except KeyboardInterrupt:  # pragma: no cover
