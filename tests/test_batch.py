@@ -1000,6 +1000,66 @@ class TestCommandLine:
         assert "precedence" in capsys.readouterr().err
 
 
+    def test_tickers_file_supplies_a_watchlist(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        tmp_path: Any,
+    ) -> None:
+        from tickerkit import cli
+
+        seen: list[list[str]] = []
+        monkeypatch.setattr(cli, "aget_tickers", self._fake_snapshots(seen))
+        watchlist = tmp_path / "watchlist.txt"
+        watchlist.write_text("# majors\nBTC\n\n  ETH  \n", encoding="utf-8")
+
+        assert cli.main(["--tickers-file", str(watchlist)]) == 0
+        assert seen == [["BTC", "ETH"]]
+        capsys.readouterr()
+
+    def test_tickers_file_combines_with_positional_tickers(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        tmp_path: Any,
+    ) -> None:
+        from tickerkit import cli
+
+        seen: list[list[str]] = []
+        monkeypatch.setattr(cli, "aget_tickers", self._fake_snapshots(seen))
+        watchlist = tmp_path / "watchlist.txt"
+        watchlist.write_text("ETH\n", encoding="utf-8")
+
+        assert cli.main(["BTC", "--tickers-file", str(watchlist)]) == 0
+        assert seen == [["BTC", "ETH"]]
+        capsys.readouterr()
+
+    @pytest.mark.parametrize("missing", [False, True])
+    def test_tickers_file_error_or_empty_is_a_usage_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        tmp_path: Any,
+        missing: bool,
+    ) -> None:
+        from tickerkit import cli
+
+        called = False
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            nonlocal called
+            called = True
+            return []
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        path = tmp_path / "watchlist.txt"
+        if not missing:
+            path.write_text("# nothing here\n\n", encoding="utf-8")
+        assert cli.main(["--tickers-file", str(path)]) == 2
+        assert not called
+        capsys.readouterr()
+
+
 def test_batch_api_is_reachable_from_the_package_root() -> None:
     """The convenience wrappers must expose the same batch behaviour as the class."""
     import tickerkit
