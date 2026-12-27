@@ -104,9 +104,13 @@ def from_jsonified(value: Any, hint: Any) -> Any:
     if hint is float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise TypeError(f"expected float, got {type(value).__name__}")
-        if not math.isfinite(value):
+        try:
+            number = float(value)
+        except OverflowError as exc:
+            raise ValueError("expected a finite float") from exc
+        if not math.isfinite(number):
             raise ValueError("expected a finite float")
-        return float(value)
+        return number
     if hint is bytes:
         if isinstance(value, bytes):
             return value

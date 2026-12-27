@@ -335,10 +335,15 @@ class SQLiteCache:
         rows by age **regardless of TTL**, which is the only way to remove immortal
         (``ttl=-1``) query artifacts — useful before committing a cache to git.
         """
-        if older_than_seconds is not None and (
-            not math.isfinite(older_than_seconds) or older_than_seconds < 0
-        ):
-            raise ValueError("older_than_seconds must be a finite non-negative number")
+        if older_than_seconds is not None:
+            try:
+                invalid_age = (
+                    not math.isfinite(older_than_seconds) or older_than_seconds < 0
+                )
+            except OverflowError:
+                invalid_age = True
+            if invalid_age:
+                raise ValueError("older_than_seconds must be a finite non-negative number")
         now = _now_ms()
         with self._lock:
             if older_than_seconds is not None:

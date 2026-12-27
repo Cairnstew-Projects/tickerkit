@@ -48,7 +48,10 @@ def build_url(url: str, *, params: Mapping[str, Any] | None = None) -> str:
     if not params:
         return url
     clean = {key: value for key, value in params.items() if value is not None}
-    return f"{url}?{urlencode(clean)}" if clean else url
+    if not clean:
+        return url
+    separator = "" if url.endswith(("?", "&")) else ("&" if "?" in url else "?")
+    return f"{url}{separator}{urlencode(clean)}"
 
 
 def _header_int(headers: httpx.Headers, *names: str) -> int | None:

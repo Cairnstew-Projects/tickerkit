@@ -582,9 +582,14 @@ class CcxtProvider(Provider):
         if not self._supports(exchange, "fetchOHLCV"):
             raise UnsupportedCapability(f"{exchange_id} does not support fetchOHLCV")
 
-        raw = cast(list[list[float]], await exchange.fetch_ohlcv(
+        raw_obj: object = await exchange.fetch_ohlcv(
             market.symbol, timeframe, limit=self.ctx.config.ohlcv_limit
-        ))
+        )
+        raw = (
+            cast("list[object]", raw_obj)
+            if isinstance(raw_obj, (list, tuple))
+            else []
+        )
         candles: list[Candle] = []
         malformed = 0
         for row in raw:
@@ -693,11 +698,13 @@ class CcxtProvider(Provider):
 
         if start_ms is None:
             # No start: the conventional reading is "the most recent `limit` candles".
-            raw = cast(
-                "list[list[float]]",
-                await exchange.fetch_ohlcv(
-                    market.symbol, request.timeframe, limit=page_limit
-                ),
+            raw_obj: object = await exchange.fetch_ohlcv(
+                market.symbol, request.timeframe, limit=page_limit
+            )
+            raw = (
+                cast("list[list[float]]", raw_obj)
+                if isinstance(raw_obj, (list, tuple))
+                else []
             )
             calls, truncated = 1, False
         else:

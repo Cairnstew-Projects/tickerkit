@@ -51,6 +51,7 @@ from ..models import (
     utcnow,
 )
 from ..normalise import (
+    dict_rows,
     epoch_ms_to_utc,
     first_link,
     link_tuple,
@@ -175,10 +176,10 @@ class CoinGeckoProvider(Provider):
         cached, hit, cache_age = await self.ctx.cached(cache_key, self.ctx.config.cache_ttl)
         url = self._url(path, params)
         if hit:
-            rows = cast(list[dict[str, Any]], cached)
+            rows = dict_rows(cached)
         else:
             data, url = await self._get(path, params)
-            rows = cast(list[dict[str, Any]], data or [])
+            rows = dict_rows(data)
             await self.ctx.remember(cache_key, rows)
 
         best, alternatives = pick_best_candidate(rows)
@@ -322,19 +323,19 @@ class CoinGeckoProvider(Provider):
         served_from_cache = preloaded_hit or hit
         served_age = preloaded_age if preloaded_hit else (cache_age if hit else None)
         if preloaded_hit:
-            rows = cast(list[dict[str, Any]], preloaded)
+            rows = dict_rows(preloaded)
         elif hit:
-            rows = cast(list[dict[str, Any]], cached)
+            rows = dict_rows(cached)
         else:
             data, url = await self._get(path, params)
-            rows = cast(list[dict[str, Any]], data or [])
+            rows = dict_rows(data)
             await self.ctx.remember(cache_key, rows)
-            if not rows:
-                self.ctx.note_missing(
-                    "market",
-                    f"CoinGecko /coins/markets returned no row for id={coin_id}",
-                )
-                return None
+        if not rows:
+            self.ctx.note_missing(
+                "market",
+                f"CoinGecko /coins/markets returned no row for id={coin_id}",
+            )
+            return None
 
         row = rows[0]
         prov = provenance_for(
@@ -538,10 +539,10 @@ class CoinGeckoProvider(Provider):
 
 
 def _chart_candles(
-    data: dict[str, Any], field: str, request: HistoryRequest
+    data: object, field: str, request: HistoryRequest
 ) -> tuple[HistoryCandle, ...]:
     """Parse a ``[epoch_ms, value]`` array from ``market_chart/range``."""
-    raw = data.get(field)
+    raw = cast("dict[str, Any]", data).get(field) if isinstance(data, dict) else None
     entries = cast("list[Any]", raw) if isinstance(raw, list) else []
     candles: list[HistoryCandle] = []
     for entry in entries:

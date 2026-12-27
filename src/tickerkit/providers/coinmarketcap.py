@@ -143,8 +143,11 @@ def _parse_cmc_id(value: object) -> int | None:
         return None
     if isinstance(value, int):
         return value if value > 0 else None
-    if isinstance(value, str) and value.isdigit():
-        parsed = int(value)
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        try:
+            parsed = int(value)
+        except ValueError:
+            return None
         return parsed if parsed > 0 else None
     return None
 
