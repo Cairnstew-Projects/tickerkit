@@ -32,6 +32,7 @@ Only public, unauthenticated endpoints are used.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Any, cast
 
@@ -326,18 +327,23 @@ class CcxtProvider(Provider):
         probe_calls = 0
         for candidate in candidates:
             try:
-                rows = cast(
-                    "list[list[float]]",
-                    await exchange.fetch_ohlcv(
-                        candidate.symbol, timeframe, since=start_ms, limit=3
-                    ),
+                rows = await exchange.fetch_ohlcv(
+                    candidate.symbol, timeframe, since=start_ms, limit=3
                 )
             except Exception as exc:
                 self.ctx.note_error(self.name, Capability.HISTORY, exc)
                 continue
             probe_calls += 1
-            if rows and len(rows) >= 1:
-                oldest_by[candidate.symbol] = int(rows[0][0])
+            rows_obj: object = rows
+            if isinstance(rows_obj, list) and rows_obj:
+                page = cast("list[object]", rows_obj)
+                first_row = page[0]
+                if isinstance(first_row, (list, tuple)):
+                    entries = cast("Sequence[object]", first_row)
+                    if entries:
+                        oldest = finite(entries[0])
+                        if oldest is not None:
+                            oldest_by[candidate.symbol] = int(oldest)
         if not oldest_by:
             return best, probe_calls
         deepest = min(oldest_by, key=oldest_by.__getitem__)
@@ -513,14 +519,18 @@ class CcxtProvider(Provider):
         if not self._supports(exchange, "fetchTrades"):
             raise UnsupportedCapability(f"{exchange_id} does not support fetchTrades")
 
-        raw = cast(list[dict[str, Any]], await exchange.fetch_trades(
+        raw: object = await exchange.fetch_trades(
             market.symbol, limit=self.ctx.config.trades_limit
-        ))
+        )
         trades: list[Trade] = []
-        for row in raw:
-            ts = epoch_ms_to_utc(row.get("timestamp"))
-            price = finite(row.get("price"))
-            amount = finite(row.get("amount"))
+        rows = cast("list[object]", raw) if isinstance(raw, list) else []
+        for row_obj in rows:
+            if not isinstance(row_obj, dict):
+                continue
+            record = cast("dict[str, Any]", row_obj)
+            ts = epoch_ms_to_utc(record.get("timestamp"))
+            price = finite(record.get("price"))
+            amount = finite(record.get("amount"))
             if ts is None or price is None or amount is None:
                 continue
             trades.append(
@@ -530,8 +540,8 @@ class CcxtProvider(Provider):
                     timestamp=ts,
                     price=price,
                     amount=amount,
-                    side=row.get("side"),
-                    trade_id=str(row["id"]) if row.get("id") is not None else None,
+                    side=record.get("side"),
+                    trade_id=str(record["id"]) if record.get("id") is not None else None,
                 )
             )
         return tuple(trades)
@@ -713,16 +723,15 @@ class CcxtProvider(Provider):
             )
         candles = normalise_candles(history_candles, request)
         note: str | None = None
-        if request.start is not None and raw:
+        if request.start is not None and history_candles:
             start = as_utc(request.start)
             tolerance = timedelta(seconds=interval * 2)
-            stamps = [int(row[0]) for row in raw if len(row) >= 6]
-            earliest = epoch_ms_to_utc(min(stamps)) if stamps else None
-            newest = epoch_ms_to_utc(max(stamps)) if stamps else None
+            earliest = min(c.timestamp for c in history_candles)
+            newest = max(c.timestamp for c in history_candles)
             end_dt = epoch_ms_to_utc(end_ms)
-            if earliest is not None and earliest > start + tolerance:
+            if earliest > start + tolerance:
                 at_recent_edge = (
-                    newest is not None and end_dt is not None and newest >= end_dt - tolerance
+                    end_dt is not None and newest >= end_dt - tolerance
                 )
                 if walk_calls <= 1 and at_recent_edge:
                     # Kraken returns only its most recent ~720 bars whatever ``since``

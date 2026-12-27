@@ -66,6 +66,14 @@ def test_pick_best_candidate_handles_empty_and_malformed() -> None:
     assert pick_best_candidate([{"symbol": "x"}]) == (None, [])  # no id -> unusable
 
 
+def test_pick_best_candidate_ignores_malformed_rows() -> None:
+    winner, others = pick_best_candidate(
+        ["not-a-row", {"id": "b", "symbol": "x", "market_cap": None}]  # type: ignore[list-item]
+    )
+    assert winner is not None and winner["id"] == "b"
+    assert others == []
+
+
 def test_pick_best_candidate_falls_back_when_no_cap_at_all() -> None:
     winner, others = pick_best_candidate(
         [{"id": "a", "symbol": "x"}, {"id": "b", "symbol": "x"}]

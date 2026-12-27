@@ -43,12 +43,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 from urllib.parse import quote as urlquote
-from urllib.parse import urlencode
 
 from ..capabilities import Capability
 from ..config import Config
 from ..errors import ProviderError
 from ..history import build_coverage, interval_seconds, normalise_candles
+from ..http import build_url
 from ..models import (
     ChainTVL,
     HistoryCandle,
@@ -395,7 +395,14 @@ class DefiLlamaProvider(Provider):
         url = f"{BASE_URL}/protocol/{segment}"
         try:
             await self.ctx.throttle()
-            data = cast("dict[str, Any]", await self.ctx.http.get_json(url))
+            payload = await self.ctx.http.get_json(url)
+            if not isinstance(payload, dict):
+                raise ProviderError(
+                    "defillama",
+                    f"expected a JSON object for /protocol/{slug}, "
+                    f"got {type(payload).__name__}",
+                )
+            data = cast("dict[str, Any]", payload)
         except Exception as exc:
             if classify_error(exc) != "no_data":
                 self.ctx.note_error(self.name, Capability.ONCHAIN, exc)
@@ -552,15 +559,20 @@ class DefiLlamaProvider(Provider):
             params: dict[str, Any] = {"period": period, "span": span}
             if cursor is not None:
                 params["start"] = cursor
-            url = f"{COINS_BASE_URL}/chart/{urlquote(key, safe=':')}?{urlencode(params)}"
+            url = build_url(f"{COINS_BASE_URL}/chart/{urlquote(key, safe=':')}", params=params)
 
             await self.ctx.throttle()
-            payload = cast("dict[str, Any]", await self.ctx.http.get_json(url))
+            payload = await self.ctx.http.get_json(url)
             calls += 1
-            entry = _llama_coin_entry(payload, key)
+            entry = (
+                _llama_coin_entry(cast("dict[str, Any]", payload), key)
+                if isinstance(payload, dict)
+                else None
+            )
             if entry is None:
                 break
-            page = cast("list[Any]", entry.get("prices") or [])
+            raw_page = entry.get("prices")
+            page = cast("list[Any]", raw_page) if isinstance(raw_page, list) else []
             newest: int | None = None
             added = 0
             for point in page:

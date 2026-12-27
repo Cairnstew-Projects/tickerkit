@@ -109,6 +109,10 @@ class TestBatchBasics:
     async def test_empty_batch_is_a_no_op(self) -> None:
         assert await _kit().get_tickers([]) == []
 
+    async def test_a_bare_string_is_rejected_not_split_into_tickers(self) -> None:
+        with pytest.raises(TypeError, match="sequence of ticker strings"):
+            await _kit().get_tickers("BTC")  # type: ignore[arg-type]
+
     async def test_results_are_in_input_order(self, counting: type[CountingProvider]) -> None:
         kit = _kit(providers=(counting,))
         snaps = await kit.get_tickers(["SOL", "BTC", "ETH"])
@@ -610,6 +614,26 @@ class TestCommandLine:
 
         with pytest.raises(SystemExit) as exc_info:
             cli.main(["BTC", flag, value])
+        assert exc_info.value.code == 2
+
+    @pytest.mark.parametrize(
+        ("argv", "value"),
+        [
+            (["BTC", "--concurrency"], "0"),
+            (["BTC", "--concurrency"], "-2"),
+            (["BTC", "--concurrency"], "x"),
+            (["BTC", "--history", "--limit"], "0"),
+            (["BTC", "--history", "--limit"], "-1"),
+            (["BTC", "--history", "--limit"], "1.5"),
+        ],
+    )
+    def test_count_flags_require_positive_integers(
+        self, argv: list[str], value: str
+    ) -> None:
+        from tickerkit import cli
+
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main([*argv, value])
         assert exc_info.value.code == 2
 
     def test_metrics_is_a_bare_object_for_one_ticker(

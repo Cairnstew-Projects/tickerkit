@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import math
 import types
+from collections.abc import Sequence
 from dataclasses import fields, is_dataclass
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, Union, get_args, get_origin, get_type_hints
+from typing import Any, Union, cast, get_args, get_origin, get_type_hints
 
 
 def utcnow() -> datetime:
@@ -88,32 +89,68 @@ def from_jsonified(value: Any, hint: Any) -> Any:
     hint = _unwrap_optional(hint)
     if hint is Any or hint is object:
         return value
-    if hint in (str, bool, int, float, bytes):
+    if hint is str:
+        if not isinstance(value, str):
+            raise TypeError(f"expected str, got {type(value).__name__}")
         return value
+    if hint is bool:
+        if not isinstance(value, bool):
+            raise TypeError(f"expected bool, got {type(value).__name__}")
+        return value
+    if hint is int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"expected int, got {type(value).__name__}")
+        return value
+    if hint is float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError(f"expected float, got {type(value).__name__}")
+        if not math.isfinite(value):
+            raise ValueError("expected a finite float")
+        return float(value)
+    if hint is bytes:
+        if isinstance(value, bytes):
+            return value
+        if isinstance(value, str):
+            return value.encode()
+        raise TypeError(f"expected bytes, got {type(value).__name__}")
     if hint is datetime:
-        return value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+        if isinstance(value, datetime):
+            return value
+        if not isinstance(value, str):
+            raise TypeError(f"expected ISO-8601 string, got {type(value).__name__}")
+        return datetime.fromisoformat(value)
     if isinstance(hint, type) and issubclass(hint, Enum):
         # StrEnum/IntEnum: serialize as the value, revive by value.
         try:
             return hint(value)
-        except ValueError:
-            return value
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid {hint.__name__} value {value!r}") from exc
     origin = get_origin(hint)
     args = get_args(hint)
     if origin in (list, tuple, set, frozenset):
+        if not isinstance(value, (list, tuple, set, frozenset)):
+            raise TypeError(f"expected a sequence, got {type(value).__name__}")
         element = args[0] if args and args[0] is not ... else Any
-        items = (from_jsonified(v, element) for v in value)
+        entries = cast("Sequence[Any]", value)
+        items = [from_jsonified(v, element) for v in entries]
         if origin is list:
-            return list(items)
+            return items
         if origin is tuple:
             return tuple(items)
         if origin is set:
             return set(items)
         return frozenset(items)
     if origin is dict:
+        if not isinstance(value, dict):
+            raise TypeError(f"expected an object, got {type(value).__name__}")
         value_hint = args[1] if len(args) > 1 else Any
-        return {str(k): from_jsonified(v, value_hint) for k, v in value.items()}
+        entries = cast("dict[Any, Any]", value)
+        return {str(k): from_jsonified(v, value_hint) for k, v in entries.items()}
     if isinstance(hint, type) and is_dataclass(hint):
+        if not isinstance(value, dict):
+            raise TypeError(
+                f"expected an object for {hint.__name__}, got {type(value).__name__}"
+            )
         hints = get_type_hints(hint)
         kwargs = {
             f.name: from_jsonified(value[f.name], hints[f.name])

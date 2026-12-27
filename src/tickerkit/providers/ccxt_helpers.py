@@ -8,7 +8,7 @@ provider and its tests are re-exported from :mod:`tickerkit.providers.ccxt_provi
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, cast
 
@@ -64,7 +64,9 @@ def _parse_interval(value: object) -> float | None:
         match = _INTERVAL_RE.match(value)
         if match is None:
             return None
-        amount = float(match.group(1))
+        amount = finite(match.group(1))
+        if amount is None or amount <= 0:
+            return None
         unit = match.group(2).lower()
         if unit == "m":
             return amount / 60.0
@@ -72,8 +74,8 @@ def _parse_interval(value: object) -> float | None:
             return amount * 24.0
         return amount
     if isinstance(value, int | float) and not isinstance(value, bool):
-        number = float(value)
-        if number <= 0:
+        number = finite(value)
+        if number is None or number <= 0:
             return None
         if number > 24 * 60:  # above a day in minutes: clearly milliseconds
             return number / 3_600_000.0
@@ -208,16 +210,23 @@ async def _paginate_ohlcv(
     truncated = False
     cursor: int | None = start_ms
     while calls < max_calls:
-        page = await fetch(cursor, page_limit)
+        page_obj = cast("object", await fetch(cursor, page_limit))
         calls += 1
-        if not page:
+        if not isinstance(page_obj, list) or not page_obj:
             break
+        page = cast("list[object]", page_obj)
         newest: int | None = None
         added = False
-        for row in page:
+        for row_obj in page:
+            if not isinstance(row_obj, list):
+                continue
+            row = cast("list[float]", row_obj)
             if len(row) < 6:
                 continue
-            timestamp = int(row[0])
+            raw_ts = finite(row[0])
+            if raw_ts is None:
+                continue
+            timestamp = int(raw_ts)
             newest = timestamp if newest is None else max(newest, timestamp)
             if timestamp not in seen:
                 seen.add(timestamp)
@@ -235,13 +244,16 @@ async def _paginate_ohlcv(
 
 
 def _valid_ohlcv_row(
-    row: list[float],
+    row: object,
 ) -> tuple[datetime, float, float, float, float, float] | None:
     """Parse one ccxt OHLCV row, or ``None`` when it is malformed."""
-    if len(row) < 6:
+    if not isinstance(row, (list, tuple)):
         return None
-    ts = epoch_ms_to_utc(row[0])
-    o, h, low_, c, v = (finite(x) for x in row[1:6])
+    entries = cast("Sequence[object]", row)
+    if len(entries) < 6:
+        return None
+    ts = epoch_ms_to_utc(entries[0])
+    o, h, low_, c, v = (finite(x) for x in entries[1:6])
     if ts is None or o is None or h is None or low_ is None or c is None or v is None:
         return None
     if bar_issues(open=o, high=h, low=low_, close=c, volume=v):
@@ -249,7 +261,7 @@ def _valid_ohlcv_row(
     return ts, o, h, low_, c, v
 
 
-def _candles_from_rows(raw: list[list[float]]) -> tuple[list[HistoryCandle], int]:
+def _candles_from_rows(raw: Sequence[object]) -> tuple[list[HistoryCandle], int]:
     """Convert ccxt ``[[ts, o, h, l, c, v], ...]`` rows into valid history candles.
 
     Returns ``(candles, dropped)``; a row that is short, non-numeric, or violates the
@@ -310,20 +322,24 @@ async def _paginate_records(
     truncated = False
     cursor: int | None = start_ms
     while calls < max_calls:
-        page = await fetch(cursor, page_limit)
+        page_obj = cast("object", await fetch(cursor, page_limit))
         calls += 1
-        if not page:
+        if not isinstance(page_obj, list) or not page_obj:
             break
+        page = cast("list[object]", page_obj)
         newest: int | None = None
         added = False
-        for row in page:
-            timestamp = _record_timestamp_ms(row)
+        for row_obj in page:
+            if not isinstance(row_obj, dict):
+                continue
+            record = cast("dict[str, Any]", row_obj)
+            timestamp = _record_timestamp_ms(record)
             if timestamp is None:
                 continue
             newest = timestamp if newest is None else max(newest, timestamp)
             if timestamp not in seen:
                 seen.add(timestamp)
-                rows.append(row)
+                rows.append(record)
                 added = True
         if not added or newest is None:
             break
@@ -336,17 +352,19 @@ async def _paginate_records(
     return rows, calls, truncated
 
 
-def _record_timestamp_ms(record: dict[str, Any]) -> int | None:
+def _record_timestamp_ms(record: object) -> int | None:
     """Millisecond timestamp from a ccxt unified record, falling back to raw ``info``."""
-    for value in (record.get("timestamp"),):
-        parsed = _ms_value(value)
-        if parsed is not None:
-            return parsed
-    info = record.get("info")
+    if not isinstance(record, dict):
+        return None
+    entries = cast("dict[str, Any]", record)
+    parsed = _ms_value(entries.get("timestamp"))
+    if parsed is not None:
+        return parsed
+    info = entries.get("info")
     if isinstance(info, dict):
-        entries = cast("dict[str, Any]", info)
+        info_entries = cast("dict[str, Any]", info)
         for key in ("fundingTime", "timestamp", "time"):
-            parsed = _ms_value(entries.get(key))
+            parsed = _ms_value(info_entries.get(key))
             if parsed is not None:
                 return parsed
     return None
@@ -355,17 +373,11 @@ def _record_timestamp_ms(record: dict[str, Any]) -> int | None:
 def _ms_value(value: object) -> int | None:
     if isinstance(value, bool) or value is None:
         return None
-    if isinstance(value, (int, float)):
-        return int(value)
-    if isinstance(value, str):
-        try:
-            return int(float(value))
-        except ValueError:
-            return None
-    return None
+    number = finite(value)
+    return int(number) if number is not None else None
 
 
-def _record_timestamp(record: dict[str, Any]) -> datetime | None:
+def _record_timestamp(record: object) -> datetime | None:
     timestamp = _record_timestamp_ms(record)
     return epoch_ms_to_utc(timestamp) if timestamp is not None else None
 

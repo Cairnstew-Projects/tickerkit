@@ -421,3 +421,25 @@ def test_cli_cache_stats_json_reports_the_stats_dict(tmp_path, capsys) -> None:
     assert stats["expired_now"] == 0
     assert stats["max_entries"] == 2000
     assert stats["bytes"] > 0
+
+
+async def test_prune_rejects_negative_or_non_finite_age(tmp_path) -> None:
+    cache = _cache(tmp_path)
+    try:
+        await cache.set("keep", {"v": 1}, ttl=-1)
+        for bad in (-1.0, float("nan"), float("inf")):
+            with pytest.raises(ValueError, match="finite non-negative"):
+                cache.prune(older_than_seconds=bad)
+        assert await cache.get("keep") == {"v": 1}
+    finally:
+        cache.close()
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "not-a-number"])
+def test_cli_cache_prune_rejects_invalid_age(tmp_path, capsys, value: str) -> None:
+    from tickerkit import cli
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["cache", "prune", "--older-than", value, "--path", str(tmp_path / "c.sqlite3")])
+    assert exc_info.value.code == 2
+    capsys.readouterr()

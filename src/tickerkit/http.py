@@ -10,8 +10,10 @@ import asyncio
 import json
 import random
 import time
+from collections.abc import Mapping
 from types import TracebackType
 from typing import Any, Self
+from urllib.parse import urlencode
 
 import httpx
 
@@ -39,6 +41,14 @@ GENERIC_HINT = (
     "lower TICKERKIT_RATE_LIMIT, stagger requests, set the provider's API key "
     "for a higher quota, or rely on another source"
 )
+
+
+def build_url(url: str, *, params: Mapping[str, Any] | None = None) -> str:
+    """Append non-``None`` query parameters to ``url``."""
+    if not params:
+        return url
+    clean = {key: value for key, value in params.items() if value is not None}
+    return f"{url}?{urlencode(clean)}" if clean else url
 
 
 def _header_int(headers: httpx.Headers, *names: str) -> int | None:
@@ -435,4 +445,5 @@ __all__ = [
     "HttpClient",
     "RateLimiter",
     "RetryPolicy",
+    "build_url",
 ]

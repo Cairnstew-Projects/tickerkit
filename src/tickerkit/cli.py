@@ -73,6 +73,17 @@ def _non_negative_float(value: str) -> float:
     return parsed
 
 
+def _positive_int(value: str) -> int:
+    """Parse a strictly positive integer for count/limit options."""
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be an integer greater than 0")
+    return parsed
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tickerkit",
@@ -113,7 +124,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--end", default=None, help="history window end (ISO-8601 date or epoch seconds)"
     )
     parser.add_argument(
-        "--limit", type=int, default=None, help="maximum candles in the history series"
+        "--limit",
+        type=_positive_int,
+        default=None,
+        help="maximum candles in the history series",
     )
     parser.add_argument("--json", action="store_true", help="print the full JSON snapshot")
     parser.add_argument(
@@ -191,7 +205,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-cache", action="store_true", help="bypass the TTL cache")
     parser.add_argument(
         "--concurrency",
-        type=int,
+        type=_positive_int,
         default=None,
         metavar="N",
         help="how many tickers to fetch at once (default 8, or TICKERKIT_MAX_CONCURRENCY)",
@@ -281,6 +295,16 @@ def _with_sections(
     if sections is None:
         return renderer(result)
     return renderer(result, sections=sections)
+
+
+def _print_report(renderer: Any, result: Any, sections: tuple[str, ...] | None) -> bool:
+    """Print a report, returning False after showing a section-selection error."""
+    try:
+        print(_with_sections(renderer, result, sections))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return False
+    return True
 
 
 def _print_quality(snapshot: Any) -> None:
@@ -378,16 +402,10 @@ async def _run_history(args: argparse.Namespace) -> int:
     elif args.jsonl:
         print(result.to_json(indent=None))
     elif args.report:
-        try:
-            print(_with_sections(render_history_report, result, args.sections))
-        except ValueError as exc:
-            print(exc, file=sys.stderr)
+        if not _print_report(render_history_report, result, args.sections):
             return 2
     elif args.markdown:
-        try:
-            print(_with_sections(render_history_markdown, result, args.sections))
-        except ValueError as exc:
-            print(exc, file=sys.stderr)
+        if not _print_report(render_history_markdown, result, args.sections):
             return 2
     elif args.json:
         print(result.to_json())
@@ -441,18 +459,12 @@ async def _run(args: argparse.Namespace) -> int:
     elif args.report:
         for snap in snapshots:
             _banner(snap, len(snapshots))
-            try:
-                print(_with_sections(render_report, snap, args.sections))
-            except ValueError as exc:
-                print(exc, file=sys.stderr)
+            if not _print_report(render_report, snap, args.sections):
                 return 2
     elif args.markdown:
         for snap in snapshots:
             _banner(snap, len(snapshots))
-            try:
-                print(_with_sections(render_markdown, snap, args.sections))
-            except ValueError as exc:
-                print(exc, file=sys.stderr)
+            if not _print_report(render_markdown, snap, args.sections):
                 return 2
     elif args.json:
         docs = [json.loads(snap.to_json()) for snap in snapshots]
@@ -503,7 +515,7 @@ def _build_cache_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--older-than",
-        type=float,
+        type=_non_negative_float,
         default=None,
         metavar="SECONDS",
         help=(

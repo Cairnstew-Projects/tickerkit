@@ -10,8 +10,9 @@ highest market cap wins, and every other plausible match is recorded as an
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, cast
 
 from .config import Config
 from .models import Ambiguity, finite
@@ -83,14 +84,20 @@ class ResolvedAsset:
 
 
 def pick_best_candidate(
-    candidates: list[dict[str, Any]],
+    candidates: Sequence[object],
 ) -> tuple[dict[str, Any] | None, list[Ambiguity]]:
     """Choose the highest-market-cap candidate; return the rest as ambiguities.
 
     CoinGecko already orders ``/coins/markets`` by market cap descending by default, but
     we sort explicitly so behaviour does not depend on server-side defaults.
     """
-    usable = [c for c in candidates if c.get("id")]
+    usable: list[dict[str, Any]] = []
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        row = cast("dict[str, Any]", candidate)
+        if row.get("id"):
+            usable.append(row)
     if not usable:
         return None, []
 

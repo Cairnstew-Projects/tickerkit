@@ -31,12 +31,12 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Any, cast
-from urllib.parse import urlencode
 
 from ..capabilities import Capability
 from ..config import Config
 from ..errors import ProviderError
 from ..history import build_coverage, interval_seconds, normalise_candles
+from ..http import build_url
 from ..models import (
     HistoryAssetMetadata,
     HistoryCandle,
@@ -113,12 +113,7 @@ class CoinGeckoProvider(Provider):
         return self._root
 
     def _url(self, path: str, params: dict[str, Any] | None = None) -> str:
-        url = f"{self._root}{path}"
-        if params:
-            clean = {k: v for k, v in params.items() if v is not None}
-            if clean:
-                url = f"{url}?{urlencode(clean)}"
-        return url
+        return build_url(f"{self._root}{path}", params=params)
 
     @staticmethod
     def _coin_path(coin_id: str, suffix: str = "") -> str:
@@ -469,24 +464,9 @@ class CoinGeckoProvider(Provider):
         if chart is None:
             return ()
         data, url, truncated, note = chart
-        prices = cast("list[Any]", data.get("prices") or [])
-
-        candles: list[HistoryCandle] = []
-        for entry in prices:
-            if not isinstance(entry, (list, tuple)):
-                continue
-            pair = cast("tuple[Any, ...]", entry)
-            if len(pair) < 2:
-                continue
-            timestamp = epoch_ms_to_utc(pair[0])
-            price = finite(pair[1])
-            if timestamp is None or price is None or price <= 0:
-                continue
-            # total_volumes is a rolling 24h figure, not a per-interval volume, so it is
-            # deliberately not attached here: it would be a number of the wrong kind.
-            candles.append(HistoryCandle(timestamp=timestamp, close=price))
-
-        ordered = normalise_candles(candles, request, align=True)
+        # total_volumes is a rolling 24h figure, not a per-interval volume, so it is
+        # deliberately not attached here: it would be a number of the wrong kind.
+        ordered = _chart_candles(data, "prices", request)
         path = self._coin_path(coin_id, "/market_chart/range")
         prov = provenance_for(
             source=f"coingecko:{path}",
@@ -531,22 +511,7 @@ class CoinGeckoProvider(Provider):
         if chart is None:
             return None
         data, url, _truncated, _note = chart
-        caps = cast("list[Any]", data.get("market_caps") or [])
-
-        cap_candles: list[HistoryCandle] = []
-        for entry in caps:
-            if not isinstance(entry, (list, tuple)):
-                continue
-            pair = cast("tuple[Any, ...]", entry)
-            if len(pair) < 2:
-                continue
-            timestamp = epoch_ms_to_utc(pair[0])
-            cap = finite(pair[1])
-            if timestamp is None or cap is None or cap <= 0:
-                continue
-            cap_candles.append(HistoryCandle(timestamp=timestamp, close=cap))
-
-        ordered_caps = normalise_candles(cap_candles, request, align=True)
+        ordered_caps = _chart_candles(data, "market_caps", request)
         points = tuple(
             MarketCapPoint(timestamp=c.timestamp, market_cap=c.close) for c in ordered_caps
         )
@@ -570,6 +535,27 @@ class CoinGeckoProvider(Provider):
             market_cap_series=points,
             provenance=prov,
         )
+
+
+def _chart_candles(
+    data: dict[str, Any], field: str, request: HistoryRequest
+) -> tuple[HistoryCandle, ...]:
+    """Parse a ``[epoch_ms, value]`` array from ``market_chart/range``."""
+    raw = data.get(field)
+    entries = cast("list[Any]", raw) if isinstance(raw, list) else []
+    candles: list[HistoryCandle] = []
+    for entry in entries:
+        if not isinstance(entry, (list, tuple)):
+            continue
+        pair = cast("tuple[Any, ...]", entry)
+        if len(pair) < 2:
+            continue
+        timestamp = epoch_ms_to_utc(pair[0])
+        value = finite(pair[1])
+        if timestamp is None or value is None or value <= 0:
+            continue
+        candles.append(HistoryCandle(timestamp=timestamp, close=value))
+    return normalise_candles(candles, request, align=True)
 
 
 def provenance_note() -> str:
