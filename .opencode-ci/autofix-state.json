@@ -12,6 +12,11 @@
           "issue": 42,
           "at": "2026-12-27T01:23:40.809487788Z",
           "outcome": "pending"
+        },
+        {
+          "issue": 43,
+          "at": "2026-12-27T12:03:26.11943735Z",
+          "outcome": "pending"
         }
       ]
     },
@@ -532,6 +537,12 @@
       "fingerprint": "bbd187d138cafc46",
       "issue": 42,
       "at": "2026-12-27T01:23:40.809487788Z"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "bbd187d138cafc46",
+      "issue": 43,
+      "at": "2026-12-27T12:03:26.11943735Z"
     }
   ]
 }
