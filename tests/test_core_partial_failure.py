@@ -195,6 +195,12 @@ class TestCache:
         await cache.set("k", 1, 60)
         assert await cache.get("k") is None
 
+    def test_disabled_cache_wins_over_configured_path(self, tmp_path) -> None:
+        path = tmp_path / "cache.sqlite3"
+        kit = TickerKit(Config(cache_enabled=False, cache_path=path))
+        assert isinstance(kit.cache, NullCache)
+        assert not path.exists()
+
 
 class TestRetryPolicy:
     @pytest.mark.asyncio
