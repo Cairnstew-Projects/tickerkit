@@ -238,6 +238,8 @@ class TickerKit:
         failure of the whole snapshot (a bad override, say), and defaults to ``False``
         to match :func:`asyncio.gather`.
         """
+        if isinstance(tickers, (str, bytes)):
+            raise TypeError("tickers must be a sequence of ticker strings, not a single string")
         wanted = [str(t) for t in tickers]
         if not wanted:
             return []

@@ -23,8 +23,9 @@ from typing import Any, cast
 
 from ..capabilities import Capability
 from ..config import Config
+from ..http import build_url
 from ..models import Market, finite
-from ..normalise import parse_iso
+from ..normalise import dict_rows, parse_iso
 from ..resolve import ResolvedAsset, normalise_query
 from .base import Provider, provenance_for
 
@@ -50,9 +51,7 @@ class CoinMarketCapProvider(Provider):
         return {"X-CMC_PRO_API_KEY": key, "Accept": "application/json"}
 
     async def _get(self, path: str, params: dict[str, Any]) -> tuple[dict[str, Any], str]:
-        from urllib.parse import urlencode
-
-        url = f"{BASE_URL}{path}?{urlencode(params)}"
+        url = build_url(f"{BASE_URL}{path}", params=params)
         await self.ctx.throttle()
         data = cast(dict[str, Any], await self.ctx.http.get_json(url, headers=self._headers))
         return data, url
@@ -68,14 +67,20 @@ class CoinMarketCapProvider(Provider):
         data, _url = await self._get(
             "/v1/cryptocurrency/map", {"symbol": symbol, "limit": 5000, "start": 1}
         )
-        rows = cast(list[dict[str, Any]], data.get("data") or [])
-        matches = [r for r in rows if str(r.get("symbol") or "").upper() == symbol]
+        rows = dict_rows(data.get("data"))
+        matches: list[tuple[int, dict[str, Any]]] = []
+        for row in rows:
+            if str(row.get("symbol") or "").upper() != symbol:
+                continue
+            cid = _parse_cmc_id(row.get("id"))
+            if cid is not None:
+                matches.append((cid, row))
         if not matches:
             await self.ctx.remember(cache_key, None, 600.0)
             return None
         # Prefer the lowest numeric id: CMC ids roughly follow listing seniority.
-        matches.sort(key=lambda r: int(r.get("id") or 0))
-        cmc_id = int(matches[0]["id"])
+        matches.sort(key=lambda pair: pair[0])
+        cmc_id = matches[0][0]
         await self.ctx.remember(cache_key, cmc_id, 3600.0)
         return cmc_id
 
@@ -89,15 +94,17 @@ class CoinMarketCapProvider(Provider):
         data, url = await self._get(
             "/v3/cryptocurrency/quotes/latest", {"id": str(cmc_id), "convert": convert}
         )
-        entries = cast(list[dict[str, Any]], data.get("data") or [])
+        entries = dict_rows(data.get("data"))
         if not entries:
             self.ctx.note_missing("market.cmc", f"CoinMarketCap returned no quote for id={cmc_id}")
             return None
 
         row = entries[0]
-        quote = cast(dict[str, Any], row.get("quote") or {})
+        raw_quote = row.get("quote")
+        quote = cast("dict[str, Any]", raw_quote) if isinstance(raw_quote, dict) else {}
         price_block = _quote_block(quote, convert)
-        status = cast(dict[str, Any], data.get("status") or {})
+        raw_status = data.get("status")
+        status = cast("dict[str, Any]", raw_status) if isinstance(raw_status, dict) else {}
 
         prov = provenance_for(
             source="coinmarketcap:/v3/cryptocurrency/quotes/latest",
@@ -128,6 +135,21 @@ class CoinMarketCapProvider(Provider):
             atl_change_pct=finite(price_block.get("atl_change_percentage")),
             provenance={"cmc": prov},
         )
+
+
+def _parse_cmc_id(value: object) -> int | None:
+    """A positive integer CMC id from JSON, rejecting bools and malformed strings."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        try:
+            parsed = int(value)
+        except ValueError:
+            return None
+        return parsed if parsed > 0 else None
+    return None
 
 
 def _quote_block(quote: dict[str, Any], convert: str) -> dict[str, Any]:

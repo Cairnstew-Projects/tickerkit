@@ -100,6 +100,34 @@ class TestSerialisation:
         assert payload["venues"][0]["mid"] == pytest.approx(100.0)
 
 
+class TestMalformedInput:
+    def test_from_dict_rejects_a_non_object_payload(self) -> None:
+        with pytest.raises(TypeError, match="expected an object"):
+            TickerSnapshot.from_dict(["not", "an", "object"])  # type: ignore[arg-type]
+
+    def test_primitive_and_sequence_types_are_checked(self) -> None:
+        from tickerkit.models import from_jsonified
+
+        with pytest.raises(TypeError, match="expected str"):
+            from_jsonified(123, str)
+        with pytest.raises(TypeError, match="expected a sequence"):
+            from_jsonified("ABC", tuple[str, ...])
+        with pytest.raises(TypeError, match="expected an object"):
+            from_jsonified([], dict[str, str])
+
+    def test_unknown_enum_value_is_rejected(self) -> None:
+        from tickerkit.models import from_jsonified
+
+        with pytest.raises(ValueError, match="invalid Capability"):
+            from_jsonified("not-a-capability", Capability)
+
+    def test_non_finite_float_is_rejected(self) -> None:
+        from tickerkit.models import from_jsonified
+
+        with pytest.raises(ValueError, match="finite"):
+            from_jsonified(float("nan"), float)
+
+
 class TestJsonify:
     def test_non_finite_floats_become_null_not_invalid_json(self) -> None:
         assert json.dumps({"x": float("nan")}) != '{"x": null}'

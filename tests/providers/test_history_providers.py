@@ -422,6 +422,29 @@ class TestCcxtPager:
         )
         assert rows == [] and calls == 1 and truncated is False
 
+    @pytest.mark.asyncio
+    async def test_paginator_skips_malformed_rows_without_aborting(self) -> None:
+        async def fetch(since: int | None, limit: int) -> list[object]:
+            return [
+                None,
+                "not-a-row",
+                ["not-a-timestamp", 1.0, 2.0, 0.5, 1.5, 10.0],
+                [float("nan"), 1.0, 2.0, 0.5, 1.5, 10.0],
+                [START_MS + DAY_MS, 1.0, 2.0, 0.5, 1.5, 10.0],
+            ]
+
+        rows, calls, truncated = await _paginate_ohlcv(
+            fetch,  # type: ignore[arg-type]
+            interval_ms=DAY_MS,
+            start_ms=START_MS,
+            end_ms=START_MS + DAY_MS,
+            page_limit=10,
+            max_calls=5,
+        )
+
+        assert len(rows) == 1 and rows[0][0] == START_MS + DAY_MS
+        assert calls == 1 and truncated is False
+
     def test_row_conversion_drops_malformed_rows(self) -> None:
         rows = [
             [START_MS, 1.0, 2.0, 0.5, 1.5, 10.0],
@@ -432,6 +455,25 @@ class TestCcxtPager:
         assert len(candles) == 1
         assert dropped == 2
         assert candles[0].close == 1.5 and candles[0].is_ohlcv
+
+    def test_row_conversion_tolerates_non_row_and_non_finite_values(self) -> None:
+        rows = [
+            [START_MS, 1.0, 2.0, 0.5, 1.5, 10.0],
+            None,
+            ["not-a-timestamp", 1.0, 2.0, 0.5, 1.5, 10.0],
+            [float("inf"), 1.0, 2.0, 0.5, 1.5, 10.0],
+        ]
+        candles, dropped = _candles_from_rows(rows)  # type: ignore[arg-type]
+        assert len(candles) == 1 and dropped == 3
+
+    def test_millisecond_values_reject_non_finite_and_overflow(self) -> None:
+        from tickerkit.providers.ccxt_helpers import _ms_value
+
+        assert _ms_value(float("nan")) is None
+        assert _ms_value(float("inf")) is None
+        assert _ms_value("inf") is None
+        assert _ms_value(10**1000) is None
+        assert _ms_value(START_MS) == START_MS
 
     def test_max_limit_reads_the_exchange_advertisement(self) -> None:
         class _Ex:

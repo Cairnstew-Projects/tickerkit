@@ -117,6 +117,48 @@ class TestResolve:
 
     @pytest.mark.asyncio
     @respx.mock
+    async def test_malformed_rank_does_not_fail_resolution(self) -> None:
+        respx.get(SEARCH).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "currencies": [
+                        {
+                            "id": "btc-bad-rank",
+                            "symbol": "BTC",
+                            "name": "Bad Rank",
+                            "rank": "not-a-number",
+                        },
+                        {"id": "btc-bitcoin", "symbol": "BTC", "name": "Bitcoin", "rank": 1},
+                    ]
+                },
+            )
+        )
+        _config, http, ctx = _ctx()
+        provider = CoinPaprikaProvider(ctx)
+
+        asset = await provider.resolve("BTC")
+
+        assert asset is not None and asset.name == "Bitcoin"
+        assert ctx.errors == []
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_non_list_currencies_is_a_clean_miss(self) -> None:
+        respx.get(SEARCH).mock(
+            return_value=httpx.Response(200, json={"currencies": "not-a-list"})
+        )
+        _config, http, ctx = _ctx()
+        provider = CoinPaprikaProvider(ctx)
+
+        assert await provider.resolve("BTC") is None
+        assert any(m.field == "identity.coinpaprika_id" for m in ctx.missing)
+        assert ctx.errors == []
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    @respx.mock
     async def test_symbol_matching_is_exact_not_substring(self) -> None:
         """The fixture contains WBTC; a BTC query must not return it."""
         _mock_resolve()

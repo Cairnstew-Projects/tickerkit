@@ -295,6 +295,30 @@ class TestDefiLlama:
 
     @pytest.mark.asyncio
     @respx.mock
+    async def test_unexpected_protocol_shape_is_recorded_not_crashed(self) -> None:
+        respx.get(f"{LLAMA_URL}/v2/chains").mock(return_value=httpx.Response(200, json=[]))
+        respx.get(f"{LLAMA_URL}/protocols").mock(return_value=httpx.Response(200, json=[]))
+        respx.get(f"{LLAMA_URL}/protocol/lido").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        _config, http, ctx = _ctx()
+        provider = DefiLlamaProvider(ctx)
+
+        data = await provider.fetch_onchain(
+            ResolvedAsset(
+                query="LDO",
+                symbol="LDO",
+                coingecko_id="lido-dao",
+                defillama_slug="lido",
+            )
+        )
+
+        assert data is None
+        assert ctx.errors and "JSON object" in ctx.errors[0].message
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    @respx.mock
     async def test_http_failure_is_tolerated(self) -> None:
         respx.get(f"{LLAMA_URL}/v2/chains").mock(return_value=httpx.Response(500))
         respx.get(f"{LLAMA_URL}/protocol/lido").mock(return_value=httpx.Response(500))
@@ -347,6 +371,38 @@ class TestCoinMarketCap:
         # Both requests carried the credential header.
         for route in (quote_route, map_route):
             assert route.calls[0].request.headers["X-CMC_PRO_API_KEY"] == "test-key"
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_malformed_map_rows_are_skipped(self) -> None:
+        respx.get(
+            f"{CMC_URL}/v3/cryptocurrency/quotes/latest",
+            params={"id": "1", "convert": "usd"},
+        ).mock(return_value=httpx.Response(200, json=load_fixture("cmc_quotes_btc.json")))
+        respx.get(f"{CMC_URL}/v1/cryptocurrency/map").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": [
+                        None,
+                        {"id": "not-an-id", "symbol": "BTC"},
+                        {"id": True, "symbol": "BTC"},
+                        {"id": 1, "symbol": "BTC", "name": "Bitcoin"},
+                    ]
+                },
+            )
+        )
+        _config, http, ctx = _ctx(cmc_api_key="test-key")
+        provider = CoinMarketCapProvider(ctx)
+
+        market = await provider.fetch_market(
+            ResolvedAsset(query="BTC", symbol="BTC", coingecko_id="bitcoin")
+        )
+
+        assert market is not None
+        assert market.aggregated_price == 81765.5
+        assert ctx.errors == []
         await http.aclose()
 
     @pytest.mark.asyncio

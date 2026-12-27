@@ -85,6 +85,14 @@ def _is_pair(value: object) -> bool:
     return isinstance(value, (list, tuple))
 
 
+def dict_rows(value: object) -> list[dict[str, Any]]:
+    """The object elements of an untrusted JSON array, or ``[]`` for another shape."""
+    if not isinstance(value, list):
+        return []
+    entries = cast("list[object]", value)
+    return [cast("dict[str, Any]", item) for item in entries if isinstance(item, dict)]
+
+
 def book_levels(raw: object, *, ascending: bool) -> tuple[BookLevel, ...]:
     """Convert ccxt's ``[[price, amount], ...]`` into finite :class:`BookLevel` tuples.
 
@@ -280,6 +288,7 @@ __all__ = [
     "book_levels",
     "dedupe_sorted_candles",
     "depth_within",
+    "dict_rows",
     "epoch_ms_to_utc",
     "epoch_s_to_utc",
     "first_link",

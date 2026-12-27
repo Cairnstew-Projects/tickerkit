@@ -47,17 +47,24 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, cast
-from urllib.parse import urlencode
 
 from ..capabilities import Capability
 from ..config import Config
+from ..http import build_url
 from ..models import (
     Identity,
     IdentityLinks,
     Market,
     finite,
 )
-from ..normalise import epoch_s_to_utc, first_link, link_tuple, parse_iso, path_segment
+from ..normalise import (
+    dict_rows,
+    epoch_s_to_utc,
+    first_link,
+    link_tuple,
+    parse_iso,
+    path_segment,
+)
 from ..resolve import ResolvedAsset, normalise_query
 from .base import Provider, cache_fetched_at, provenance_for
 
@@ -110,11 +117,7 @@ class CoinPaprikaProvider(Provider):
         return SELF_LIMIT_RPM
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> tuple[Any, str]:
-        url = f"{BASE_URL}{path}"
-        if params:
-            clean = {k: v for k, v in params.items() if v is not None}
-            if clean:
-                url = f"{url}?{urlencode(clean)}"
+        url = build_url(f"{BASE_URL}{path}", params=params)
         await self.ctx.throttle()
         payload: Any = await self.ctx.http.get_json(url)
         return payload, url
@@ -137,13 +140,22 @@ class CoinPaprikaProvider(Provider):
         data, _url = await self._get(
             "/search/", {"q": symbol, "c": "currencies", "limit": 100, "modifier": "symbol_search"}
         )
-        envelope = cast("dict[str, Any]", data) if isinstance(data, dict) else {}
-        rows = cast("list[dict[str, Any]]", envelope.get("currencies") or [])
+        envelope: dict[str, Any] = (
+            cast("dict[str, Any]", data) if isinstance(data, dict) else {}
+        )
+        rows = dict_rows(envelope.get("currencies"))
         matches = [
             r for r in rows if str(r.get("symbol") or "").upper() == symbol and r.get("id")
         ]
-        # Rank 1 is the highest market cap; unranked rows sort last rather than first.
-        matches.sort(key=lambda r: (0, int(r["rank"])) if r.get("rank") else (1, 0))
+        # Rank 1 is the highest market cap; an unranked or malformed rank sorts last
+        # rather than crashing resolution.
+        matches.sort(
+            key=lambda r: (
+                (0, rank)
+                if (rank := finite(r.get("rank"))) is not None and rank > 0
+                else (1, 0.0)
+            )
+        )
         await self.ctx.remember(cache_key, matches, RESOLVE_TTL_SECONDS)
         return matches, False, None
 
@@ -183,7 +195,7 @@ class CoinPaprikaProvider(Provider):
                 f"{best.get('rank')} {best['id']}. Also matched: " + ", ".join(rivals),
             )
 
-        url = f"{BASE_URL}/search/?{urlencode({'q': symbol, 'c': 'currencies'})}"
+        url = build_url(f"{BASE_URL}/search/", params={"q": symbol, "c": "currencies"})
         self.ctx.record(
             "resolve:coinpaprika",
             provenance_for(
