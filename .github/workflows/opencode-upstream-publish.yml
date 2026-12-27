@@ -1,0 +1,152 @@
+name: opencode upstream issue publish
+
+# Publish an upstream issue transition to subscribers over repo-connect.
+# tickerkit owns upstream issues filed by downstream consumers and is not the
+# repo-connect control repository, so the org manifest is fetched from
+# Cairnstew-Projects/opencode-ci at run time instead of copying
+# repo-connect.toml into this repository. Only issues carrying the
+# opencode-ci upstream marker fan out, so unrelated issues never dispatch.
+
+on:
+  issues:
+    types: [closed, reopened]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Upstream issue number to replay."
+        required: true
+        type: string
+      action:
+        description: "Issue action to replay."
+        type: choice
+        options: [closed, reopened]
+        default: closed
+      state_reason:
+        description: "State reason for closed (completed or not_planned)."
+        type: string
+        default: completed
+      dry_run:
+        description: "Print the publish plan without dispatching."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: opencode-upstream-publish-${{ github.event.issue.number || inputs.issue }}-${{ github.event.action || inputs.action }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: |
+      vars.OPENCODE_CI_PAUSED != 'true' &&
+      vars.OPENCODE_CI_PAUSED != '1' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'issues' && (github.event.action == 'closed' || github.event.action == 'reopened')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Build event payload
+        id: build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_INPUT: ${{ inputs.issue }}
+          ACTION_INPUT: ${{ inputs.action }}
+          REASON_INPUT: ${{ inputs.state_reason }}
+        run: |
+          set -euo pipefail
+          payload="$RUNNER_TEMP/upstream-issue-payload.json"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            issue_json="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_INPUT}")"
+            action="$ACTION_INPUT"
+            reason="$REASON_INPUT"
+          else
+            issue_json="$(jq -c '.issue' "$GITHUB_EVENT_PATH")"
+            action="${{ github.event.action }}"
+            reason="$(printf '%s' "$issue_json" | jq -r '.state_reason // ""')"
+          fi
+          if ! printf '%s' "$issue_json" | jq -e '(.body // "") | contains("<!-- opencode-ci:upstream")' >/dev/null; then
+            echo "::notice::Issue does not carry the opencode-ci upstream marker; nothing to publish."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          jq -n \
+            --arg upstream "$GITHUB_REPOSITORY" \
+            --argjson issue "$(printf '%s' "$issue_json" | jq '.number')" \
+            --arg action "$action" \
+            --arg state_reason "$reason" \
+            --arg title "$(printf '%s' "$issue_json" | jq -r '.title // ""')" \
+            --arg url "$(printf '%s' "$issue_json" | jq -r '.html_url // ""')" \
+            --arg updated_at "$(printf '%s' "$issue_json" | jq -r '.updated_at // ""')" \
+            '{upstream:$upstream, issue:$issue, action:$action, state_reason:$state_reason, title:$title, url:$url, updated_at:$updated_at}' > "$payload"
+          repo_slug="${GITHUB_REPOSITORY//\//-}"
+          stamp="$(printf '%s' "$issue_json" | jq -r '.updated_at // .state_reason // ""' | tr -c 'A-Za-z0-9._-' '-')"
+          echo "event_id=issue-${repo_slug}-$(printf '%s' "$issue_json" | jq -r '.number')-${action}-${stamp}" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch org manifest
+        if: steps.build.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api repos/Cairnstew-Projects/opencode-ci/contents/repo-connect.toml \
+            -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/repo-connect.toml"
+
+      - name: Set up Python
+        if: steps.build.outputs.publish == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install repo-connect
+        if: steps.build.outputs.publish == 'true'
+        run: python3 -m pip install --quiet "git+https://github.com/Cairnstew-Projects/repo-connect@30e2c4f1404a6bcf85e16743add08045cdb68d58"
+
+      - name: Resolve subscriber scope
+        if: steps.build.outputs.publish == 'true'
+        id: scope
+        run: |
+          set -euo pipefail
+          manifest="$RUNNER_TEMP/repo-connect.toml"
+          repos="$(repo-connect route upstream.issue.changed --manifest "$manifest" --json \
+            | jq -r '.subscribers[] | sub(".*/"; "")' | paste -sd, -)"
+          if [ -z "$repos" ]; then
+            echo "::error::no subscribers for upstream.issue.changed in the org manifest"
+            exit 1
+          fi
+          echo "repos=$repos" >> "$GITHUB_OUTPUT"
+
+      - name: Mint App token
+        if: steps.build.outputs.publish == 'true'
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.OPENCODE_CI_APP_ID }}
+          private-key: ${{ secrets.OPENCODE_CI_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.scope.outputs.repos }}
+          permission-contents: write
+
+      - name: Publish upstream.issue.changed
+        if: steps.build.outputs.publish == 'true'
+        env:
+          REPO_CONNECT_TOKEN: ${{ steps.app.outputs.token }}
+          EVENT_ID: ${{ steps.build.outputs.event_id }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          payload="$RUNNER_TEMP/upstream-issue-payload.json"
+          manifest="$RUNNER_TEMP/repo-connect.toml"
+          repo-connect validate --manifest "$manifest"
+          args=(--manifest "$manifest" --source "$GITHUB_REPOSITORY" --event-id "$EVENT_ID")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          repo-connect publish upstream.issue.changed "${args[@]}" --payload "@${payload}"
