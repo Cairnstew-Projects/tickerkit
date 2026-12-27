@@ -73,6 +73,8 @@ class TickerKit:
         self.config = config or Config.from_env()
         if cache is not None:
             self.cache = cache
+        elif not self.config.cache_enabled:
+            self.cache = NullCache()
         elif self.config.cache_path is not None:
             self.cache = SQLiteCache(
                 self.config.cache_path,
@@ -81,10 +83,8 @@ class TickerKit:
                     max_bytes=self.config.cache_max_bytes,
                 ),
             )
-        elif self.config.cache_enabled:
-            self.cache = MemoryCache()
         else:
-            self.cache = NullCache()
+            self.cache = MemoryCache()
         self._providers = providers
         #: One rate limiter per (provider, rpm), shared by every call this instance makes.
         #:
