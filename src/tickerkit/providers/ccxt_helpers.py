@@ -178,8 +178,60 @@ _DEFAULT_OHLCV_PAGE = 1000
 OHLCVFetcher = Callable[[int | None, int], Awaitable[list[list[float]]]]
 
 
+def _binance_raw_fetcher(exchange: Any, symbol: str, timeframe: str) -> OHLCVFetcher | None:
+    """Raw spot Binance klines, which carry quote volume and trade count.
+
+    ccxt's unified ``fetch_ohlcv`` drops both columns. Returning ``None`` keeps the
+    unified method for every other market/exchange.
+    """
+    if getattr(exchange, "id", None) != "binance":
+        return None
+    markets = getattr(exchange, "markets", None)
+    if not isinstance(markets, dict):
+        return None
+    market = cast("dict[object, object]", markets).get(symbol)
+    if not isinstance(market, dict):
+        return None
+    meta = cast("dict[str, Any]", market)
+    if any(
+        meta.get(flag)
+        for flag in ("swap", "future", "option", "linear", "inverse")
+    ):
+        return None
+    market_id = meta.get("id")
+    raw_candidate = getattr(exchange, "publicGetKlines", None)
+    if not isinstance(market_id, str) or not market_id or not callable(raw_candidate):
+        return None
+    raw_method = cast("Callable[[dict[str, Any]], Awaitable[object]]", raw_candidate)
+
+    timeframes = getattr(exchange, "timeframes", None)
+    interval = timeframe
+    if isinstance(timeframes, dict):
+        mapped = cast("dict[object, object]", timeframes).get(timeframe)
+        if isinstance(mapped, str) and mapped:
+            interval = mapped
+
+    async def fetch(since: int | None, limit: int) -> list[list[float]]:
+        params: dict[str, Any] = {
+            "symbol": market_id,
+            "interval": interval,
+            "limit": limit,
+        }
+        if since is not None:
+            params["startTime"] = since
+        rows_obj = await raw_method(params)
+        if not isinstance(rows_obj, list):
+            return []
+        return cast("list[list[float]]", rows_obj)
+
+    return fetch
+
+
 def _ohlcv_fetcher(exchange: Any, symbol: str, timeframe: str) -> OHLCVFetcher:
-    """Bind a ccxt exchange's ``fetch_ohlcv`` into the pager's callable shape."""
+    """Bind a ccxt exchange's ``fetch_ohlcv`` (or raw Binance klines) to the pager."""
+    raw = _binance_raw_fetcher(exchange, symbol, timeframe)
+    if raw is not None:
+        return raw
 
     async def fetch(since: int | None, limit: int) -> list[list[float]]:
         rows = await exchange.fetch_ohlcv(symbol, timeframe, since=since, limit=limit)
@@ -261,6 +313,38 @@ def _valid_ohlcv_row(
     return ts, o, h, low_, c, v
 
 
+def _row_extras(
+    entries: Sequence[object],
+) -> tuple[float | None, int | None, bool]:
+    """Read optional quote volume/trade count from extended or raw Binance rows.
+
+    Eight-column rows put them at indexes 6/7; raw Binance klines have a close-time
+    column at 6 and put them at 7/8.
+    """
+    quote_raw: object | None = None
+    count_raw: object | None = None
+    if len(entries) >= 9:
+        quote_raw, count_raw = entries[7], entries[8]
+    elif len(entries) == 8:
+        quote_raw, count_raw = entries[6], entries[7]
+    else:
+        return None, None, True
+
+    quote_volume: float | None = None
+    if quote_raw is not None and quote_raw != "":
+        quote_volume = finite(quote_raw)
+        if quote_volume is None or quote_volume < 0:
+            return None, None, False
+
+    trade_count: int | None = None
+    if count_raw is not None and count_raw != "":
+        number = finite(count_raw)
+        if number is None or number < 0 or not number.is_integer():
+            return None, None, False
+        trade_count = int(number)
+    return quote_volume, trade_count, True
+
+
 def _candles_from_rows(raw: Sequence[object]) -> tuple[list[HistoryCandle], int]:
     """Convert ccxt ``[[ts, o, h, l, c, v], ...]`` rows into valid history candles.
 
@@ -275,8 +359,24 @@ def _candles_from_rows(raw: Sequence[object]) -> tuple[list[HistoryCandle], int]
         if parsed is None:
             dropped += 1
             continue
+        entries = cast("Sequence[object]", row)
+        quote_volume, trade_count, extras_ok = _row_extras(entries)
+        if not extras_ok:
+            dropped += 1
+            continue
         ts, o, h, low_, c, v = parsed
-        out.append(HistoryCandle(timestamp=ts, close=c, open=o, high=h, low=low_, volume=v))
+        out.append(
+            HistoryCandle(
+                timestamp=ts,
+                close=c,
+                open=o,
+                high=h,
+                low=low_,
+                volume=v,
+                quote_volume=quote_volume,
+                trade_count=trade_count,
+            )
+        )
     return out, dropped
 
 

@@ -273,12 +273,22 @@ def build_history_consensus(
         field_medians: dict[str, float | None] = {}
         field_coverage: dict[str, int] = {}
         field_dispersion_pct: dict[str, float | None] = {}
-        for field_name in ("open", "high", "low", "close", "volume"):
+        for field_name in (
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "quote_volume",
+            "trade_count",
+        ):
             present = [
                 value
                 for candle in members.values()
                 if (value := getattr(candle, field_name)) is not None
             ]
+            if field_name in {"quote_volume", "trade_count"} and not present:
+                continue
             field_coverage[field_name] = len(present)
             med = _median(present)
             field_medians[field_name] = med
@@ -287,6 +297,8 @@ def build_history_consensus(
                 if len(present) > 1 and med is not None and med > 0
                 else None
             )
+        trade_median = field_medians.get("trade_count")
+        trade_count = round(trade_median) if trade_median is not None else None
         candles.append(
             ConsensusCandle(
                 timestamp=timestamp,
@@ -300,6 +312,8 @@ def build_history_consensus(
                 spread_pct=field_dispersion_pct["close"],
                 field_coverage=field_coverage,
                 field_dispersion_pct=field_dispersion_pct,
+                quote_volume=field_medians.get("quote_volume"),
+                trade_count=trade_count,
             )
         )
 

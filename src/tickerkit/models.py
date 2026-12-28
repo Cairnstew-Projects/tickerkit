@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 #: Current wire-schema version. Bump on any additive or behavioural shape change so a
 #: consumer can tell a payload written by an older release from a current one.
-SCHEMA_VERSION = "1.4"
+SCHEMA_VERSION = "1.5"
 
 #: ``HistorySeries.kind`` values for the optional derivatives-history series.
 DERIVATIVE_HISTORY_KINDS: frozenset[str] = frozenset(
@@ -356,11 +356,26 @@ class HistoryCandle:
     high: float | None = None
     low: float | None = None
     volume: float | None = None
+    quote_volume: float | None = None
+    trade_count: int | None = None
 
     @property
     def is_ohlcv(self) -> bool:
         """True when the source supplied a genuine OHLC bar, not just a price sample."""
         return self.open is not None and self.high is not None and self.low is not None
+
+    def _json_hook(self) -> dict[str, Any]:
+        """Omit optional quote-volume/trade-count fields the source did not publish."""
+        out: dict[str, Any] = {
+            f.name: jsonify(getattr(self, f.name))
+            for f in fields(self)
+            if f.name not in {"quote_volume", "trade_count"}
+        }
+        if self.quote_volume is not None:
+            out["quote_volume"] = jsonify(self.quote_volume)
+        if self.trade_count is not None:
+            out["trade_count"] = jsonify(self.trade_count)
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -448,6 +463,8 @@ class ConsensusCandle:
     #: Per-field (max - min) / median * 100 across contributing sources; ``None`` when
     #: fewer than two sources supplied that field or its median is non-positive.
     field_dispersion_pct: dict[str, float | None] = field(default_factory=dict)
+    quote_volume: float | None = None
+    trade_count: int | None = None
 
     @property
     def source_count(self) -> int:
@@ -457,8 +474,14 @@ class ConsensusCandle:
     def _json_hook(self) -> dict[str, Any]:
         """Expose ``source_count`` alongside ``n`` in JSON payloads."""
         out: dict[str, Any] = {
-            f.name: jsonify(getattr(self, f.name)) for f in fields(self)
+            f.name: jsonify(getattr(self, f.name))
+            for f in fields(self)
+            if f.name not in {"quote_volume", "trade_count"}
         }
+        if self.quote_volume is not None:
+            out["quote_volume"] = jsonify(self.quote_volume)
+        if self.trade_count is not None:
+            out["trade_count"] = jsonify(self.trade_count)
         out["source_count"] = self.source_count
         return out
 
@@ -620,37 +643,43 @@ class HistoryResult:
                         }
                     )
                     continue
-                history.append(
-                    {
-                        "source": series.source,
-                        "symbol": series.symbol,
-                        "timeframe": series.timeframe,
-                        "kind": series.kind,
-                        "timestamp": candle.timestamp,
-                        "open": candle.open,
-                        "high": candle.high,
-                        "low": candle.low,
-                        "close": candle.close,
-                        "volume": candle.volume,
-                    }
-                )
+                row: dict[str, Any] = {
+                    "source": series.source,
+                    "symbol": series.symbol,
+                    "timeframe": series.timeframe,
+                    "kind": series.kind,
+                    "timestamp": candle.timestamp,
+                    "open": candle.open,
+                    "high": candle.high,
+                    "low": candle.low,
+                    "close": candle.close,
+                    "volume": candle.volume,
+                }
+                if candle.quote_volume is not None:
+                    row["quote_volume"] = candle.quote_volume
+                if candle.trade_count is not None:
+                    row["trade_count"] = candle.trade_count
+                history.append(row)
 
         consensus: list[dict[str, Any]] = []
         if self.consensus is not None:
             for candle in self.consensus.candles:
-                consensus.append(
-                    {
-                        "timestamp": candle.timestamp,
-                        "open": candle.open,
-                        "high": candle.high,
-                        "low": candle.low,
-                        "close": candle.close,
-                        "volume": candle.volume,
-                        "sources": ",".join(candle.sources),
-                        "n": candle.n,
-                        "spread_pct": candle.spread_pct,
-                    }
-                )
+                row = {
+                    "timestamp": candle.timestamp,
+                    "open": candle.open,
+                    "high": candle.high,
+                    "low": candle.low,
+                    "close": candle.close,
+                    "volume": candle.volume,
+                    "sources": ",".join(candle.sources),
+                    "n": candle.n,
+                    "spread_pct": candle.spread_pct,
+                }
+                if candle.quote_volume is not None:
+                    row["quote_volume"] = candle.quote_volume
+                if candle.trade_count is not None:
+                    row["trade_count"] = candle.trade_count
+                consensus.append(row)
         records: dict[str, list[dict[str, Any]]] = {
             "history": history,
             "consensus": consensus,
