@@ -309,6 +309,109 @@ class TestHistoryConsensus:
         assert payload["field_dispersion_pct"]["open"] == candle.field_dispersion_pct["open"]
         assert HistoryResult.from_dict(result.to_dict()) == result
 
+    def test_quote_volume_and_trade_count_are_aggregated_when_published(self) -> None:
+        day = _days(1)[0]
+        a = _series(
+            "ccxt:binance",
+            [
+                HistoryCandle(
+                    timestamp=day,
+                    open=100.0,
+                    high=110.0,
+                    low=90.0,
+                    close=100.0,
+                    volume=10.0,
+                    quote_volume=1000.0,
+                    trade_count=5,
+                )
+            ],
+        )
+        b = _series(
+            "ccxt:okx",
+            [
+                HistoryCandle(
+                    timestamp=day,
+                    open=101.0,
+                    high=111.0,
+                    low=91.0,
+                    close=101.0,
+                    volume=10.0,
+                    quote_volume=1400.0,
+                    trade_count=7,
+                )
+            ],
+        )
+        c = _series(
+            "ccxt:kraken",
+            [
+                HistoryCandle(
+                    timestamp=day,
+                    open=100.0,
+                    high=110.0,
+                    low=90.0,
+                    close=100.0,
+                    volume=10.0,
+                )
+            ],
+        )
+        consensus, _ = build_history_consensus([a, b, c], Config(), _request())
+        assert consensus is not None
+        candle = consensus.candles[0]
+        assert candle.quote_volume == pytest.approx(1200.0)
+        assert candle.trade_count == 6
+        assert candle.field_coverage["quote_volume"] == 2
+        assert candle.field_coverage["trade_count"] == 2
+
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=_request(),
+            data_quality=DataQuality(),
+            series=(a, b, c),
+            consensus=consensus,
+        )
+        payload = result.to_dict()
+        consensus_payload = payload["consensus"]["candles"][0]
+        assert consensus_payload["quote_volume"] == pytest.approx(1200.0)
+        assert consensus_payload["trade_count"] == 6
+        assert payload["series"][0]["candles"][0]["quote_volume"] == 1000.0
+        assert payload["series"][0]["candles"][0]["trade_count"] == 5
+        assert "quote_volume" not in payload["series"][2]["candles"][0]
+        assert "trade_count" not in payload["series"][2]["candles"][0]
+        assert HistoryResult.from_dict(payload) == result
+
+    def test_unpublished_quote_volume_and_trade_count_are_absent_from_json(self) -> None:
+        day = _days(1)[0]
+        source = _series(
+            "ccxt:kraken",
+            [
+                HistoryCandle(
+                    timestamp=day,
+                    open=100.0,
+                    high=110.0,
+                    low=90.0,
+                    close=100.0,
+                    volume=10.0,
+                )
+            ],
+        )
+        consensus, _ = build_history_consensus([source], Config(), _request())
+        assert consensus is not None
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=_request(),
+            data_quality=DataQuality(),
+            series=(source,),
+            consensus=consensus,
+        )
+        payload = result.to_dict()
+        candle_payload = payload["consensus"]["candles"][0]
+        assert set(candle_payload) >= {"timestamp", "open", "high", "low", "close", "volume"}
+        assert "quote_volume" not in candle_payload
+        assert "trade_count" not in candle_payload
+        assert "quote_volume" not in payload["series"][0]["candles"][0]
+        assert "trade_count" not in payload["series"][0]["candles"][0]
+        assert HistoryResult.from_dict(payload) == result
+
     def test_price_kind_is_never_a_consensus_input(self) -> None:
         ohlcv = _series("ccxt:binance", [_candle(m, 100.0) for m in _days(1, 2)])
         price = _series("coingecko:bitcoin", [_candle(m, 100.0, ohlcv=False) for m in _days(1, 2)], kind="price")

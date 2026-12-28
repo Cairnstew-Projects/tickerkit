@@ -414,7 +414,10 @@ How sources combine:
   that supplied each of `open`/`high`/`low`/`close`/`volume`, and per-field
   `field_dispersion_pct` (`(max - min) / median * 100`, `None` when fewer than two sources
   supplied the field or its median is non-positive); these appear in `--history --json`
-  without changing the candle values.
+  without changing the candle values. When a source publishes `quote_volume` and/or
+  `trade_count` for a bar, those optional fields are carried on the source candle and
+  median-aggregated onto the consensus candle (with matching coverage/dispersion entries);
+  they are omitted from JSON when no contributing source publishes them.
 - **Close-only aggregators** (CoinGecko `market_chart/range`, DefiLlama `chart`) never
   build the series — they audit it, and a systematic deviation from the consensus is
   recorded as a `history_reference_vs_consensus` discrepancy.
@@ -564,17 +567,20 @@ HistoryResult
 │                 kind ("ohlcv" | "price" | derivative kinds), candles[HistoryCandle],
 │                 coverage, provenance
 ├── consensus     (optional) timeframe, quote_currency, method, inputs,
-│                 candles[ConsensusCandle{timestamp, o/h/l/c/volume, sources, n,
-│                 source_count, spread_pct, field_coverage, field_dispersion_pct}],
-│                 deviations_pct, coverage
+│                 candles[ConsensusCandle{timestamp, o/h/l/c/volume,
+│                 quote_volume?, trade_count?, sources, n, source_count, spread_pct,
+│                 field_coverage, field_dispersion_pct}], deviations_pct, coverage
 ├── asset_metadata  (optional) quote_currency, as_of, market_cap, fdv,
 │                 market_cap_series[MarketCapPoint{timestamp, market_cap}], provenance
 ├── venue_coverage[] source, kind, candles, first, last, complete, truncated,
 │                 in_consensus, deviation_pct
 └── data_quality  (same block as a snapshot)
 
-HistoryCandle    timestamp, close, open?, high?, low?, volume?
+HistoryCandle    timestamp, close, open?, high?, low?, volume?, quote_volume?,
+                 trade_count?
                  # open/high/low are None for close-only sources; never back-filled.
+                 # quote_volume/trade_count are absent when the source does not publish
+                 # them.
 HistoryCoverage  requested_start/end, first, last, candles, expected, missing,
                  gaps[CandleGap{start, end, missing}], truncated, calls, complete, note
 ```

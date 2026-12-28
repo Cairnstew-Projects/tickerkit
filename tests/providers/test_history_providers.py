@@ -466,6 +466,78 @@ class TestCcxtPager:
         candles, dropped = _candles_from_rows(rows)  # type: ignore[arg-type]
         assert len(candles) == 1 and dropped == 3
 
+    def test_row_conversion_reads_optional_quote_volume_and_trade_count(self) -> None:
+        rows = [
+            [START_MS, 1.0, 2.0, 0.5, 1.5, 10.0, 15.0, 4],
+            [
+                START_MS + DAY_MS,
+                "1.0",
+                "2.0",
+                "0.5",
+                "1.5",
+                "10.0",
+                START_MS + 2 * DAY_MS - 1,
+                "25.0",
+                "7",
+                "0",
+                "0",
+                "0",
+            ],
+            [START_MS + 2 * DAY_MS, 1.0, 2.0, 0.5, 1.5, 10.0],
+        ]
+        candles, dropped = _candles_from_rows(rows)
+        assert dropped == 0
+        assert candles[0].quote_volume == 15.0
+        assert candles[0].trade_count == 4
+        assert candles[1].quote_volume == 25.0
+        assert candles[1].trade_count == 7
+        assert candles[2].quote_volume is None
+        assert candles[2].trade_count is None
+
+    @pytest.mark.asyncio
+    async def test_binance_history_fetcher_uses_raw_klines_with_extras(self) -> None:
+        class _RawBinance:
+            id: ClassVar[str] = "binance"
+            markets: ClassVar[dict[str, dict[str, str]]] = {
+                "BTC/USDT": {"id": "BTCUSDT", "type": "spot"}
+            }
+            timeframes: ClassVar[dict[str, str]] = {"1d": "1d"}
+
+            def __init__(self) -> None:
+                self.params: list[dict[str, object]] = []
+
+            async def publicGetKlines(self, params: dict[str, object]) -> list[list[object]]:
+                self.params.append(params)
+                return [
+                    [
+                        START_MS,
+                        "100.0",
+                        "101.0",
+                        "99.0",
+                        "100.5",
+                        "5.0",
+                        START_MS + DAY_MS - 1,
+                        "500.0",
+                        "12",
+                        "0",
+                        "0",
+                        "0",
+                    ]
+                ]
+
+        exchange = _RawBinance()
+        fetch = _ohlcv_fetcher(exchange, "BTC/USDT", "1d")
+        rows = await fetch(START_MS, 10)
+        candles, dropped = _candles_from_rows(rows)
+
+        assert exchange.params == [
+            {"symbol": "BTCUSDT", "interval": "1d", "limit": 10, "startTime": START_MS}
+        ]
+        assert dropped == 0
+        assert len(candles) == 1
+        assert candles[0].quote_volume == 500.0
+        assert candles[0].trade_count == 12
+
     def test_millisecond_values_reject_non_finite_and_overflow(self) -> None:
         from tickerkit.providers.ccxt_helpers import _ms_value
 

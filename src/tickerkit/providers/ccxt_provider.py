@@ -698,14 +698,7 @@ class CcxtProvider(Provider):
 
         if start_ms is None:
             # No start: the conventional reading is "the most recent `limit` candles".
-            raw_obj: object = await exchange.fetch_ohlcv(
-                market.symbol, request.timeframe, limit=page_limit
-            )
-            raw = (
-                cast("list[list[float]]", raw_obj)
-                if isinstance(raw_obj, (list, tuple))
-                else []
-            )
+            raw = await fetch(None, page_limit)
             calls, truncated = 1, False
         else:
             raw, calls, truncated = await _paginate_ohlcv(
