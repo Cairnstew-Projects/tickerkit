@@ -414,10 +414,12 @@ How sources combine:
   that supplied each of `open`/`high`/`low`/`close`/`volume`, and per-field
   `field_dispersion_pct` (`(max - min) / median * 100`, `None` when fewer than two sources
   supplied the field or its median is non-positive); these appear in `--history --json`
-  without changing the candle values. When a source publishes `quote_volume` and/or
-  `trade_count` for a bar, those optional fields are carried on the source candle and
-  median-aggregated onto the consensus candle (with matching coverage/dispersion entries);
-  they are omitted from JSON when no contributing source publishes them.
+  without changing the candle values. Spot Binance history is fetched from raw klines
+  (ccxt's unified OHLCV drops them), so it carries `quote_volume` and `trade_count`; when
+  any source publishes one or both for a bar, those optional fields are carried on the
+  source candle and median-aggregated onto the consensus candle (with matching
+  coverage/dispersion entries, and consensus `trade_count` rounded to a whole number).
+  An absent value is omitted from JSON and record rows rather than serialised as `null`.
 - **Close-only aggregators** (CoinGecko `market_chart/range`, DefiLlama `chart`) never
   build the series — they audit it, and a systematic deviation from the consensus is
   recorded as a `history_reference_vs_consensus` discrepancy.
@@ -665,7 +667,8 @@ for a in snap.data_quality.ambiguities:
   contribute its `last` price if one is present. It is never allowed to set the
   consensus through an impossible midpoint.
 - **Invalid bars** — OHLC(V) rows are checked before they enter a series: positive
-  prices, `low <= open/close <= high`, `high >= low`, non-negative volume. A malformed
+  prices, `low <= open/close <= high`, `high >= low`, non-negative volume, and
+  non-negative `quote_volume` / whole-number `trade_count` when present. A malformed
   row is dropped and counted in a `candle_invalid` discrepancy rather than passed
   through; snapshot series are also sorted by timestamp and de-duplicated.
 - **Low-confidence consensus** — if every venue looks anomalous the median is returned
