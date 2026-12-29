@@ -19,6 +19,7 @@ import asyncio
 import csv
 import io
 import json
+import sys
 import time
 from datetime import UTC, datetime
 from typing import Any, ClassVar
@@ -1038,6 +1039,21 @@ class TestCommandLine:
         watchlist.write_text("# majors\nBTC\n\n  ETH  \n", encoding="utf-8")
 
         assert cli.main(["--tickers-file", str(watchlist)]) == 0
+        assert seen == [["BTC", "ETH"]]
+        capsys.readouterr()
+
+    def test_tickers_file_dash_reads_stdin(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from tickerkit import cli
+
+        seen: list[list[str]] = []
+        monkeypatch.setattr(cli, "aget_tickers", self._fake_snapshots(seen))
+        monkeypatch.setattr(sys, "stdin", io.StringIO("# piped\nBTC\n\n  ETH  \n"))
+
+        assert cli.main(["--tickers-file", "-"]) == 0
         assert seen == [["BTC", "ETH"]]
         capsys.readouterr()
 
