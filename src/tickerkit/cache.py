@@ -98,6 +98,7 @@ class MemoryCache:
             return entry.value, max(0.0, time.time() - entry.created_at)
 
     async def set(self, key: str, value: Any, ttl: float) -> None:
+        ttl = _validate_ttl(ttl)
         async with self._lock:
             self._data[key] = CacheEntry(
                 value=value,
@@ -145,6 +146,16 @@ class CacheLimits:
 
     max_entries: int = 2000
     max_bytes: int = 10 * 1024 * 1024  # 10 MiB
+
+
+def _validate_ttl(ttl: float) -> float:
+    try:
+        value = float(ttl)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("ttl must be a finite number") from exc
+    if not math.isfinite(value):
+        raise ValueError("ttl must be a finite number")
+    return value
 
 
 def _now_ms() -> float:
@@ -298,6 +309,7 @@ class SQLiteCache:
             return _decode(row["payload"], row["payload_format"]), age
 
     async def set(self, key: str, value: Any, ttl: float) -> None:
+        ttl = _validate_ttl(ttl)
         payload, fmt = _encode(value)
         now = _now_ms()
         with self._lock:

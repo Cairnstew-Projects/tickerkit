@@ -1083,6 +1083,28 @@ class TestCommandLine:
         assert not called
         capsys.readouterr()
 
+    def test_tickers_file_is_bounded(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        tmp_path: Any,
+    ) -> None:
+        from tickerkit import cli
+
+        called = False
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            nonlocal called
+            called = True
+            return []
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        path = tmp_path / "huge.txt"
+        path.write_bytes(b"BTC\n" * (cli.MAX_TICKERS_FILE_BYTES // 4 + 1))
+        assert cli.main(["--tickers-file", str(path)]) == 2
+        assert not called
+        assert "exceeds" in capsys.readouterr().err
+
 
 def test_batch_api_is_reachable_from_the_package_root() -> None:
     """The convenience wrappers must expose the same batch behaviour as the class."""

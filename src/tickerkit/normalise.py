@@ -85,6 +85,11 @@ def _is_pair(value: object) -> bool:
     return isinstance(value, (list, tuple))
 
 
+def mapping(value: object) -> dict[str, Any]:
+    """An untrusted JSON object as a dict, or ``{}`` for another shape."""
+    return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
+
+
 def dict_rows(value: object) -> list[dict[str, Any]]:
     """The object elements of an untrusted JSON array, or ``[]`` for another shape."""
     if not isinstance(value, list):
@@ -294,6 +299,7 @@ __all__ = [
     "first_link",
     "imbalance_from",
     "link_tuple",
+    "mapping",
     "parse_iso",
     "parse_timestamp",
     "path_segment",

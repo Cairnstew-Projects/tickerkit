@@ -55,6 +55,7 @@ from ..normalise import (
     epoch_ms_to_utc,
     first_link,
     link_tuple,
+    mapping,
     parse_iso,
     path_segment,
     strip_html,
@@ -243,14 +244,20 @@ class CoinGeckoProvider(Provider):
             cache_key, self.ctx.config.cache_ttl * 5
         )
         if hit:
-            data, url = cast(dict[str, Any], cached), None
+            data, url = cached, None
         else:
             data, url = await self._get(path, params)
             await self.ctx.remember(cache_key, data, self.ctx.config.cache_ttl * 5)
+        if not isinstance(data, dict):
+            raise ProviderError(
+                self.name,
+                f"CoinGecko {path} returned {type(data).__name__}, expected an object",
+            )
+        data = cast("dict[str, Any]", data)
 
-        links_raw = cast(dict[str, Any], data.get("links") or {})
-        repos = cast(dict[str, Any], links_raw.get("repos_url") or {})
-        description = cast(dict[str, Any], data.get("description") or {}).get("en")
+        links_raw = mapping(data.get("links"))
+        repos = mapping(links_raw.get("repos_url"))
+        description = mapping(data.get("description")).get("en")
 
         prov = provenance_for(
             source="coingecko:/coins/{id}",
@@ -263,11 +270,13 @@ class CoinGeckoProvider(Provider):
         )
         self.ctx.record("identity", prov)
 
-        platforms = cast(dict[str, Any], data.get("platforms") or {})
+        platforms = mapping(data.get("platforms"))
         contract = asset.contract_address
         platform_id = asset.asset_platform_id
         if contract is None and platform_id and platform_id in platforms:
-            contract = platforms.get(platform_id) or None
+            value = platforms.get(platform_id)
+            if isinstance(value, str) and value:
+                contract = value
         if contract is None:
             # Fall back to the first non-empty platform entry.
             for key, value in platforms.items():
@@ -279,7 +288,7 @@ class CoinGeckoProvider(Provider):
             symbol=str(data.get("symbol") or asset.symbol).upper(),
             name=data.get("name"),
             coingecko_id=str(data.get("id") or coin_id),
-            categories=tuple(c for c in cast(list[str], data.get("categories") or []) if c),
+            categories=link_tuple(data.get("categories")),
             links=IdentityLinks(
                 homepage=link_tuple(links_raw.get("homepage")),
                 blockchain=link_tuple(links_raw.get("blockchain_site")),

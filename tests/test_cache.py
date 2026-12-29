@@ -68,6 +68,18 @@ async def test_negative_ttl_is_immortal(tmp_path) -> None:
         cache.close()
 
 
+async def test_non_finite_ttl_is_rejected(tmp_path) -> None:
+    cache = _cache(tmp_path)
+    memory = MemoryCache()
+    try:
+        for target in (cache, memory):
+            for bad in (float("nan"), float("inf")):
+                with pytest.raises(ValueError, match="finite"):
+                    await target.set("k", "v", ttl=bad)
+    finally:
+        cache.close()
+
+
 async def test_zero_ttl_expires_immediately(tmp_path) -> None:
     cache = _cache(tmp_path)
     try:

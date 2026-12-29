@@ -23,6 +23,7 @@ from typing import Any, cast
 
 from ..capabilities import Capability
 from ..config import Config
+from ..errors import ProviderError
 from ..http import build_url
 from ..models import Market, finite
 from ..normalise import dict_rows, parse_iso
@@ -53,8 +54,13 @@ class CoinMarketCapProvider(Provider):
     async def _get(self, path: str, params: dict[str, Any]) -> tuple[dict[str, Any], str]:
         url = build_url(f"{BASE_URL}{path}", params=params)
         await self.ctx.throttle()
-        data = cast(dict[str, Any], await self.ctx.http.get_json(url, headers=self._headers))
-        return data, url
+        payload = await self.ctx.http.get_json(url, headers=self._headers)
+        if not isinstance(payload, dict):
+            raise ProviderError(
+                self.name,
+                f"CoinMarketCap {path} returned {type(payload).__name__}, expected an object",
+            )
+        return cast("dict[str, Any]", payload), url
 
     async def _cmc_id_for(self, asset: ResolvedAsset) -> int | None:
         """Resolve the CMC numeric id, preferring an explicit symbol match."""
@@ -62,7 +68,9 @@ class CoinMarketCapProvider(Provider):
         cache_key = f"cmc:symbol:{symbol}"
         cached, hit, _cache_age = await self.ctx.cached(cache_key, 3600.0)
         if hit:
-            return cast(int | None, cached)
+            if isinstance(cached, int) and not isinstance(cached, bool) and cached > 0:
+                return cached
+            return None
 
         data, _url = await self._get(
             "/v1/cryptocurrency/map", {"symbol": symbol, "limit": 5000, "start": 1}

@@ -108,7 +108,7 @@ class DefiLlamaProvider(Provider):
             "defillama:protocols", _PROTOCOLS_TTL
         )
         if hit:
-            return cast(list[dict[str, Any]], cached), True, cache_age
+            return _as_rows(cached), True, cache_age
         await self.ctx.throttle()
         rows = _as_rows(await self.ctx.http.get_json(f"{BASE_URL}/protocols"))
         await self.ctx.remember("defillama:protocols", rows, _PROTOCOLS_TTL)
@@ -119,7 +119,7 @@ class DefiLlamaProvider(Provider):
     ) -> tuple[list[dict[str, Any]], bool, float | None]:
         cached, hit, cache_age = await self.ctx.cached("defillama:chains", _CHAINS_TTL)
         if hit:
-            return cast(list[dict[str, Any]], cached), True, cache_age
+            return _as_rows(cached), True, cache_age
         await self.ctx.throttle()
         rows = _as_rows(await self.ctx.http.get_json(f"{BASE_URL}/v2/chains"))
         await self.ctx.remember("defillama:chains", rows, _CHAINS_TTL)

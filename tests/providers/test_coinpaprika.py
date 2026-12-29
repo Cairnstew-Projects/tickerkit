@@ -16,6 +16,7 @@ import respx
 
 from tickerkit.cache import MemoryCache
 from tickerkit.config import Config
+from tickerkit.errors import ProviderError
 from tickerkit.http import HttpClient
 from tickerkit.providers.base import ProviderContext
 from tickerkit.providers.coinpaprika import BASE_URL as PAPRIKA_URL
@@ -283,6 +284,49 @@ class TestIdentity:
 
         assert identity is not None
         assert "https://bitcoin.org/en/blog" in identity.links.other
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_malformed_identity_fields_do_not_break_the_identity(self) -> None:
+        _mock_resolve()
+        respx.get(f"{PAPRIKA_URL}/coins/btc-bitcoin").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "id": "btc-bitcoin",
+                    "symbol": "BTC",
+                    "name": "Bitcoin",
+                    "links": ["not", "a", "map"],
+                    "links_extended": "nonsense",
+                    "tags": ["bad", {"name": "Proof Of Work"}],
+                    "description": ["not", "text"],
+                },
+            )
+        )
+        _config, http, ctx = _ctx()
+        provider = CoinPaprikaProvider(ctx)
+
+        identity = await provider.fetch_identity(ResolvedAsset(query="BTC", symbol="BTC"))
+
+        assert identity is not None
+        assert identity.name == "Bitcoin"
+        assert identity.categories == ("Proof Of Work",)
+        assert identity.description is None
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_non_object_ticker_payload_is_rejected(self) -> None:
+        _mock_resolve()
+        respx.get(f"{PAPRIKA_URL}/tickers/btc-bitcoin").mock(
+            return_value=httpx.Response(200, json=["not", "an", "object"])
+        )
+        _config, http, ctx = _ctx()
+        provider = CoinPaprikaProvider(ctx)
+
+        with pytest.raises(ProviderError, match="expected an object"):
+            await provider.fetch_market(ResolvedAsset(query="BTC", symbol="BTC"))
         await http.aclose()
 
 

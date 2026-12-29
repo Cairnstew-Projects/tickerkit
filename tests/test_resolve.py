@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tickerkit.config import Config
 from tickerkit.normalise import (
     book_levels,
     depth_within,
@@ -12,7 +13,7 @@ from tickerkit.normalise import (
     spread_from,
     strip_html,
 )
-from tickerkit.resolve import normalise_query, pick_best_candidate
+from tickerkit.resolve import initial_asset, normalise_query, pick_best_candidate
 
 
 @pytest.mark.parametrize(
@@ -35,6 +36,14 @@ def test_path_segment_escapes_traversal_and_delimiters() -> None:
     assert path_segment("a/b?c") == "a%2Fb%3Fc"
     assert path_segment("..") == "%2E%2E"
     assert path_segment(".") == "%2E"
+
+
+def test_initial_asset_marks_only_garbage_symbols_unresolved() -> None:
+    config = Config()
+    assert initial_asset("BTC", config).unresolved is False
+    assert initial_asset("BTC/USDT", config).unresolved is False
+    assert initial_asset("", config).unresolved is True
+    assert initial_asset("BTC$", config).unresolved is True
 
 
 def test_pick_best_candidate_prefers_market_cap() -> None:

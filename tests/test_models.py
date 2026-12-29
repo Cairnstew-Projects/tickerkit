@@ -127,6 +127,16 @@ class TestMalformedInput:
         with pytest.raises(ValueError, match="finite"):
             from_jsonified(float("nan"), float)
 
+    def test_datetimes_are_normalised_to_utc(self) -> None:
+        from tickerkit.models import from_jsonified
+
+        assert from_jsonified("2024-01-01T00:00:00", datetime) == datetime(
+            2024, 1, 1, tzinfo=UTC
+        )
+        assert from_jsonified("2024-01-01T02:00:00+02:00", datetime) == datetime(
+            2024, 1, 1, tzinfo=UTC
+        )
+
 
 class TestJsonify:
     def test_non_finite_floats_become_null_not_invalid_json(self) -> None:

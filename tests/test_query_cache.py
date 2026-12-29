@@ -397,3 +397,14 @@ async def test_load_history_enforces_max_age(tmp_path) -> None:
         assert await qc.load_history("BTC", "1d", start="2024-01-15") is not None
     finally:
         qc.close()
+
+
+@pytest.mark.parametrize("bad_age", [-1.0, float("nan"), float("inf")])
+async def test_max_age_must_be_finite_and_non_negative(tmp_path, bad_age: float) -> None:
+    qc = QueryCache(tmp_path / "queries.sqlite3")
+    try:
+        await qc.save_snapshot("BTC", _snapshot())
+        with pytest.raises(ValueError, match="finite non-negative"):
+            await qc.load_snapshot("BTC", max_age_seconds=bad_age)
+    finally:
+        qc.close()

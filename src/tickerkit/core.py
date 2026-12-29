@@ -333,10 +333,7 @@ class TickerKit:
         contexts, providers, skipped = self._make_providers(config, http)
 
         # DefiLlama joins on CoinGecko's gecko_id, so hand the resolved id to it.
-        if asset.coingecko_id:
-            config = replace(config, extra={**config.extra, "coingecko_id": asset.coingecko_id})
-            for context in contexts.values():
-                context.config = config
+        config = _configure_asset_context(config, contexts, asset)
 
         # Every declared capability runs concurrently; failures are collected per call.
         plan: list[tuple[str, Capability]] = [
@@ -439,10 +436,7 @@ class TickerKit:
         )
 
         # DefiLlama joins history on the CoinGecko id, exactly as it does for TVL.
-        if asset.coingecko_id:
-            config = replace(config, extra={**config.extra, "coingecko_id": asset.coingecko_id})
-            for context in contexts.values():
-                context.config = config
+        config = _configure_asset_context(config, contexts, asset)
 
         try:
             results = await asyncio.gather(
@@ -1004,6 +998,20 @@ def cast_tuple(value: object) -> tuple[Any, ...]:
     else:
         out = ()
     return out
+
+
+def _configure_asset_context(
+    config: Config,
+    contexts: dict[str, ProviderContext],
+    asset: ResolvedAsset,
+) -> Config:
+    """Share the resolved CoinGecko id with DefiLlama and every provider context."""
+    if not asset.coingecko_id:
+        return config
+    updated = replace(config, extra={**config.extra, "coingecko_id": asset.coingecko_id})
+    for context in contexts.values():
+        context.config = updated
+    return updated
 
 
 def _resolution_error(ticker: str, message: str) -> ProviderError:

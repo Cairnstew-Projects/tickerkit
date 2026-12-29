@@ -50,6 +50,7 @@ from typing import Any, cast
 
 from ..capabilities import Capability
 from ..config import Config
+from ..errors import ProviderError
 from ..http import build_url
 from ..models import (
     Identity,
@@ -62,6 +63,7 @@ from ..normalise import (
     epoch_s_to_utc,
     first_link,
     link_tuple,
+    mapping,
     parse_iso,
     path_segment,
 )
@@ -135,7 +137,7 @@ class CoinPaprikaProvider(Provider):
         cache_key = f"coinpaprika:search:{symbol}"
         cached, hit, cache_age = await self.ctx.cached(cache_key, RESOLVE_TTL_SECONDS)
         if hit:
-            return cast("list[dict[str, Any]]", cached), True, cache_age
+            return dict_rows(cached), True, cache_age
 
         data, _url = await self._get(
             "/search/", {"q": symbol, "c": "currencies", "limit": 100, "modifier": "symbol_search"}
@@ -236,13 +238,22 @@ class CoinPaprikaProvider(Provider):
             cache_key, self.ctx.config.cache_ttl * 10
         )
         if hit:
-            data, url = cast("dict[str, Any]", cached), None
+            data, url = cached, None
         else:
             data, url = await self._get(f"/coins/{path_segment(coin_id)}")
             await self.ctx.remember(cache_key, data, self.ctx.config.cache_ttl * 10)
+        if not isinstance(data, dict):
+            raise ProviderError(
+                self.name,
+                f"CoinPaprika /coins/{{id}} returned {type(data).__name__}, "
+                "expected an object",
+            )
+        data = cast("dict[str, Any]", data)
 
-        links = cast("dict[str, Any]", data.get("links") or {})
+        links = mapping(data.get("links"))
         blog = _blogs(data.get("links_extended"))
+        description = data.get("description")
+        description_text = description if isinstance(description, str) and description else None
         prov = provenance_for(
             source="coinpaprika:/coins/{id}",
             capability=Capability.META,
@@ -260,7 +271,7 @@ class CoinPaprikaProvider(Provider):
             coingecko_id=asset.coingecko_id,
             categories=tuple(
                 str(t.get("name"))
-                for t in cast("list[dict[str, Any]]", data.get("tags") or [])
+                for t in dict_rows(data.get("tags"))
                 if t.get("name")
             )[:12],
             links=IdentityLinks(
@@ -273,7 +284,7 @@ class CoinPaprikaProvider(Provider):
                 telegram=first_link(links.get("telegram")),
                 other=blog + link_tuple(links.get("youtube")) + link_tuple(links.get("facebook")),
             ),
-            description=data.get("description") or None,
+            description=description_text,
             contract_address=asset.contract_address,
             asset_platform_id=asset.asset_platform_id,
             provenance=prov,
@@ -297,18 +308,25 @@ class CoinPaprikaProvider(Provider):
         )
         url: str | None = None
         if hit:
-            data = cast("dict[str, Any]", cached)
+            data = cached
         else:
             data, url = await self._get(
                 f"/tickers/{path_segment(coin_id)}", {"quotes": quote}
             )
             await self.ctx.remember(cache_key, data)
+        if not isinstance(data, dict):
+            raise ProviderError(
+                self.name,
+                f"CoinPaprika /tickers/{{id}} returned {type(data).__name__}, "
+                "expected an object",
+            )
+        data = cast("dict[str, Any]", data)
 
-        quotes = cast("dict[str, Any]", data.get("quotes") or {})
+        quotes = mapping(data.get("quotes"))
         # CoinPaprika keys quotes by *uppercase* currency. Only the requested currency is
         # accepted: falling back to USD and still stamping ``quote_currency=EUR`` would
         # report a dollar price as euros with no FX conversion.
-        q = cast("dict[str, Any]", quotes.get(quote.upper()) or {})
+        q = mapping(quotes.get(quote.upper()))
         if not q:
             self.ctx.note_missing(
                 "market.coinpaprika",
