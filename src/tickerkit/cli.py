@@ -97,7 +97,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help=(
-            "read additional tickers from a file, one per line "
+            "read additional tickers from a file (or '-' for stdin), one per line "
             "(blank lines and # comments ignored)"
         ),
     )
@@ -586,11 +586,20 @@ def _run_cache(argv: list[str]) -> int:
 
 
 def _read_tickers_file(path: str) -> list[str]:
-    """Read tickers from a file, one per line, ignoring blanks and ``#`` comments."""
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
-        raise ValueError(f"cannot read tickers file {path!r}: {exc}") from exc
+    """Read tickers from a file (or stdin for ``-``), one per line.
+
+    Blank lines and ``#`` comments are ignored.
+    """
+    if path == "-":
+        try:
+            text = sys.stdin.read()
+        except (OSError, UnicodeError) as exc:
+            raise ValueError(f"cannot read tickers from stdin: {exc}") from exc
+    else:
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise ValueError(f"cannot read tickers file {path!r}: {exc}") from exc
     tickers: list[str] = []
     for raw in text.splitlines():
         line = raw.strip()

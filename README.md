@@ -868,6 +868,7 @@ tickerkit BTC --exchanges kraken --quote EUR
 tickerkit BTC --timeout 30             # per-request HTTP timeout in seconds
 tickerkit BTC ETH SOL                  # a whole watchlist, fetched concurrently
 tickerkit --tickers-file watchlist.txt # tickers from a file: one per line, '#' comments allowed
+tickerkit --tickers-file -             # read the ticker list from stdin instead
 tickerkit BTC ETH SOL --metrics        # one flat JSON row per asset (an array)
 tickerkit BTC ETH --concurrency 2      # be gentler on sockets; same requests/minute
 tickerkit BTC --history --timeframe 1d --start 2017-01-01 --end 2024-01-01
