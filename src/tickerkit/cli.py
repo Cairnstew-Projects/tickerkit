@@ -24,6 +24,7 @@ from . import __version__, aget_history, aget_tickers
 from .cache import CacheLimits, SQLiteCache
 from .config import Config
 from .models import HistoryResult, TickerSnapshot, jsonify
+from .providers import registry
 from .render import (
     _validate_sections,
     flat_metrics,
@@ -35,6 +36,7 @@ from .render import (
     render_markdown,
     render_report,
     rows_to_csv,
+    table,
 )
 
 
@@ -496,6 +498,69 @@ async def _run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _provider_rows(config: Config) -> list[dict[str, Any]]:
+    """Describe every registered provider's readiness without making a request."""
+    rows: list[dict[str, Any]] = []
+    for cls in registry():
+        available, reason = cls.available(config)
+        rpm: int | None
+        if cls.name == "ccxt":
+            rpm = None
+        else:
+            rpm_fn: object = getattr(cls, "rate_limit_rpm", None)
+            raw_rpm: object = (
+                rpm_fn(config) if callable(rpm_fn) else config.rate_limit_rpm
+            )
+            rpm = (
+                raw_rpm
+                if isinstance(raw_rpm, int) and raw_rpm > 0
+                else config.rate_limit_rpm
+            )
+        rows.append(
+            {
+                "name": cls.name,
+                "available": available,
+                "reason": reason,
+                "capabilities": sorted(capability.value for capability in cls.supports),
+                "rate_limit_rpm": rpm,
+                "derivatives_history": cls.supports_derivatives_history,
+            }
+        )
+    return rows
+
+
+def _run_providers(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="tickerkit providers",
+        description=(
+            "List registered providers, whether they are ready, their capabilities "
+            "and effective rate limits (no network request)."
+        ),
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="print the provider list as JSON",
+    )
+    args = parser.parse_args(argv)
+    rows = _provider_rows(Config.from_env())
+    if args.json:
+        print(json.dumps(rows, indent=2, sort_keys=True))
+        return 0
+    table_rows = [
+        [
+            row["name"],
+            "ready" if row["available"] else "skipped",
+            "managed" if row["rate_limit_rpm"] is None else str(row["rate_limit_rpm"]),
+            ", ".join(row["capabilities"]),
+            row["reason"] or "",
+        ]
+        for row in rows
+    ]
+    print(table(["provider", "status", "rpm", "capabilities", "detail"], table_rows))
+    return 0
+
+
 def _build_cache_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tickerkit cache",
@@ -612,6 +677,8 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["cache"]:
         return _run_cache(argv[1:])
+    if argv[:1] == ["providers"]:
+        return _run_providers(argv[1:])
     args = build_parser().parse_args(argv)
     if args.tickers_file is not None:
         try:

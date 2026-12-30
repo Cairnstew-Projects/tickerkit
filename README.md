@@ -881,6 +881,8 @@ tickerkit BTC --history --jsonl        # one compact JSON history object on a si
 tickerkit BTC --history --csv          # consensus candles as CSV (or every source candle)
 tickerkit BTC --history --frames       # history + consensus DataFrames
 tickerkit cache stats                  # disk-cache size / bounds / expiry (prune, vacuum, clear)
+tickerkit providers                    # provider readiness, capabilities and rate limits (no network)
+tickerkit providers --json             # the same provider listing as machine-readable JSON
 ```
 
 Exit code is `0` when the object was produced (a snapshot with a price, or a history with
