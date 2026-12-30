@@ -308,7 +308,7 @@ class Config:
         clean = {k: v for k, v in kwargs.items() if v is not None}
         if not clean:
             return self
-        return replace(self, **clean)  # type: ignore[arg-type]
+        return replace(self, **clean)
 
     def is_fiat_equivalent(self, quote: str) -> bool:
         """Deprecated alias for :meth:`is_quote_equivalent`.

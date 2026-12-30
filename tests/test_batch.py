@@ -19,6 +19,7 @@ import asyncio
 import csv
 import io
 import json
+import sys
 import time
 from datetime import UTC, datetime
 from typing import Any, ClassVar
@@ -134,7 +135,7 @@ class TestBatchBasics:
         assert counting.calls.count("resolve") == 2, "the repeat spent another request"
 
     async def test_one_broken_ticker_does_not_sink_the_batch(
-        self, counting: type[CountingProvider]
+        self, counting: type[CountingProvider], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A snapshot-level failure must not take the other tickers down with it.
 
@@ -149,7 +150,7 @@ class TestBatchBasics:
                 raise RuntimeError("nope")
             return await real(ticker, config, http, overrides)
 
-        kit._assemble = explode  # type: ignore[method-assign]
+        monkeypatch.setattr(kit, "_assemble", explode)
 
         results = await kit.get_tickers(["BTC", "BOOM"], return_exceptions=True)
         assert results[0].query == "BTC"
@@ -1038,6 +1039,21 @@ class TestCommandLine:
         watchlist.write_text("# majors\nBTC\n\n  ETH  \n", encoding="utf-8")
 
         assert cli.main(["--tickers-file", str(watchlist)]) == 0
+        assert seen == [["BTC", "ETH"]]
+        capsys.readouterr()
+
+    def test_tickers_file_dash_reads_stdin(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from tickerkit import cli
+
+        seen: list[list[str]] = []
+        monkeypatch.setattr(cli, "aget_tickers", self._fake_snapshots(seen))
+        monkeypatch.setattr(sys, "stdin", io.StringIO("# piped\nBTC\n\n  ETH  \n"))
+
+        assert cli.main(["--tickers-file", "-"]) == 0
         assert seen == [["BTC", "ETH"]]
         capsys.readouterr()
 

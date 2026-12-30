@@ -24,6 +24,7 @@ from . import __version__, aget_history, aget_tickers
 from .cache import CacheLimits, SQLiteCache
 from .config import Config
 from .models import HistoryResult, TickerSnapshot, jsonify
+from .providers import registry
 from .render import (
     _validate_sections,
     flat_metrics,
@@ -35,6 +36,7 @@ from .render import (
     render_markdown,
     render_report,
     rows_to_csv,
+    table,
 )
 
 
@@ -97,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help=(
-            "read additional tickers from a file, one per line "
+            "read additional tickers from a file (or '-' for stdin), one per line "
             "(blank lines and # comments ignored)"
         ),
     )
@@ -496,6 +498,69 @@ async def _run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _provider_rows(config: Config) -> list[dict[str, Any]]:
+    """Describe every registered provider's readiness without making a request."""
+    rows: list[dict[str, Any]] = []
+    for cls in registry():
+        available, reason = cls.available(config)
+        rpm: int | None
+        if cls.name == "ccxt":
+            rpm = None
+        else:
+            rpm_fn: object = getattr(cls, "rate_limit_rpm", None)
+            raw_rpm: object = (
+                rpm_fn(config) if callable(rpm_fn) else config.rate_limit_rpm
+            )
+            rpm = (
+                raw_rpm
+                if isinstance(raw_rpm, int) and raw_rpm > 0
+                else config.rate_limit_rpm
+            )
+        rows.append(
+            {
+                "name": cls.name,
+                "available": available,
+                "reason": reason,
+                "capabilities": sorted(capability.value for capability in cls.supports),
+                "rate_limit_rpm": rpm,
+                "derivatives_history": cls.supports_derivatives_history,
+            }
+        )
+    return rows
+
+
+def _run_providers(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="tickerkit providers",
+        description=(
+            "List registered providers, whether they are ready, their capabilities "
+            "and effective rate limits (no network request)."
+        ),
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="print the provider list as JSON",
+    )
+    args = parser.parse_args(argv)
+    rows = _provider_rows(Config.from_env())
+    if args.json:
+        print(json.dumps(rows, indent=2, sort_keys=True))
+        return 0
+    table_rows = [
+        [
+            row["name"],
+            "ready" if row["available"] else "skipped",
+            "managed" if row["rate_limit_rpm"] is None else str(row["rate_limit_rpm"]),
+            ", ".join(row["capabilities"]),
+            row["reason"] or "",
+        ]
+        for row in rows
+    ]
+    print(table(["provider", "status", "rpm", "capabilities", "detail"], table_rows))
+    return 0
+
+
 def _build_cache_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tickerkit cache",
@@ -590,20 +655,34 @@ MAX_TICKERS_FILE_BYTES = 1024 * 1024
 
 
 def _read_tickers_file(path: str) -> list[str]:
-    """Read tickers from a file, one per line, ignoring blanks and ``#`` comments."""
-    try:
-        with Path(path).open("rb") as handle:
-            raw = handle.read(MAX_TICKERS_FILE_BYTES + 1)
-    except OSError as exc:
-        raise ValueError(f"cannot read tickers file {path!r}: {exc}") from exc
-    if len(raw) > MAX_TICKERS_FILE_BYTES:
-        raise ValueError(
-            f"tickers file {path!r} exceeds {MAX_TICKERS_FILE_BYTES} bytes"
-        )
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeError as exc:
-        raise ValueError(f"cannot read tickers file {path!r}: {exc}") from exc
+    """Read tickers from a file (or stdin for ``-``), one per line.
+
+    Blank lines and ``#`` comments are ignored, and reads are bounded so a
+    mistaken large input cannot exhaust memory.
+    """
+    if path == "-":
+        try:
+            text = sys.stdin.read(MAX_TICKERS_FILE_BYTES + 1)
+        except (OSError, UnicodeError) as exc:
+            raise ValueError(f"cannot read tickers from stdin: {exc}") from exc
+        if len(text) > MAX_TICKERS_FILE_BYTES:
+            raise ValueError(
+                f"tickers input from stdin exceeds {MAX_TICKERS_FILE_BYTES} bytes"
+            )
+    else:
+        try:
+            with Path(path).open("rb") as handle:
+                raw = handle.read(MAX_TICKERS_FILE_BYTES + 1)
+        except OSError as exc:
+            raise ValueError(f"cannot read tickers file {path!r}: {exc}") from exc
+        if len(raw) > MAX_TICKERS_FILE_BYTES:
+            raise ValueError(
+                f"tickers file {path!r} exceeds {MAX_TICKERS_FILE_BYTES} bytes"
+            )
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeError as exc:
+            raise ValueError(f"cannot read tickers file {path!r}: {exc}") from exc
     tickers: list[str] = []
     for raw in text.splitlines():
         line = raw.strip()
@@ -616,6 +695,8 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["cache"]:
         return _run_cache(argv[1:])
+    if argv[:1] == ["providers"]:
+        return _run_providers(argv[1:])
     args = build_parser().parse_args(argv)
     if args.tickers_file is not None:
         try:

@@ -77,7 +77,7 @@ def test_pick_best_candidate_handles_empty_and_malformed() -> None:
 
 def test_pick_best_candidate_ignores_malformed_rows() -> None:
     winner, others = pick_best_candidate(
-        ["not-a-row", {"id": "b", "symbol": "x", "market_cap": None}]  # type: ignore[list-item]
+        ["not-a-row", {"id": "b", "symbol": "x", "market_cap": None}]
     )
     assert winner is not None and winner["id"] == "b"
     assert others == []
