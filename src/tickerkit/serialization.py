@@ -132,10 +132,10 @@ def from_jsonified(value: Any, hint: Any) -> Any:
         raise TypeError(f"expected bytes, got {type(value).__name__}")
     if hint is datetime:
         if isinstance(value, datetime):
-            return value
+            return as_utc(value)
         if not isinstance(value, str):
             raise TypeError(f"expected ISO-8601 string, got {type(value).__name__}")
-        return datetime.fromisoformat(value)
+        return as_utc(datetime.fromisoformat(value))
     if isinstance(hint, type) and issubclass(hint, Enum):
         # StrEnum/IntEnum: serialize as the value, revive by value.
         try:

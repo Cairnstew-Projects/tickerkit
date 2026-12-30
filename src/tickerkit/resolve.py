@@ -162,7 +162,7 @@ def initial_asset(query: str, config: Config) -> ResolvedAsset:
     return ResolvedAsset(
         query=query,
         symbol=symbol,
-        unresolved=not overrides_unresolved(symbol),
+        unresolved=overrides_unresolved(symbol),
     )
 
 

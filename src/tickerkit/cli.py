@@ -650,20 +650,38 @@ def _run_cache(argv: list[str]) -> int:
     return 0
 
 
+#: Upper bound on a ``--tickers-file`` read, so a mistaken large file cannot exhaust memory.
+MAX_TICKERS_FILE_BYTES = 1024 * 1024
+
+
 def _read_tickers_file(path: str) -> list[str]:
     """Read tickers from a file (or stdin for ``-``), one per line.
 
-    Blank lines and ``#`` comments are ignored.
+    Blank lines and ``#`` comments are ignored, and reads are bounded so a
+    mistaken large input cannot exhaust memory.
     """
     if path == "-":
         try:
-            text = sys.stdin.read()
+            text = sys.stdin.read(MAX_TICKERS_FILE_BYTES + 1)
         except (OSError, UnicodeError) as exc:
             raise ValueError(f"cannot read tickers from stdin: {exc}") from exc
+        if len(text) > MAX_TICKERS_FILE_BYTES:
+            raise ValueError(
+                f"tickers input from stdin exceeds {MAX_TICKERS_FILE_BYTES} bytes"
+            )
     else:
         try:
-            text = Path(path).read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as exc:
+            with Path(path).open("rb") as handle:
+                raw = handle.read(MAX_TICKERS_FILE_BYTES + 1)
+        except OSError as exc:
+            raise ValueError(f"cannot read tickers file {path!r}: {exc}") from exc
+        if len(raw) > MAX_TICKERS_FILE_BYTES:
+            raise ValueError(
+                f"tickers file {path!r} exceeds {MAX_TICKERS_FILE_BYTES} bytes"
+            )
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeError as exc:
             raise ValueError(f"cannot read tickers file {path!r}: {exc}") from exc
     tickers: list[str] = []
     for raw in text.splitlines():

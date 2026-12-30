@@ -9,6 +9,7 @@ calls automatically on the same file.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -213,6 +214,16 @@ def _ensure_fresh(
 ) -> None:
     if max_age_seconds is None:
         return
+    try:
+        invalid = (
+            isinstance(max_age_seconds, bool)
+            or not math.isfinite(max_age_seconds)
+            or max_age_seconds < 0
+        )
+    except (TypeError, OverflowError):
+        invalid = True
+    if invalid:
+        raise ValueError("max_age_seconds must be a finite non-negative number")
     age = _age_seconds(generated_at)
     if age > max_age_seconds:
         raise StaleQueryError(label, age, max_age_seconds)

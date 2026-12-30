@@ -235,6 +235,39 @@ async def test_fetch_identity_parses_html_description_and_links() -> None:
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_malformed_identity_fields_do_not_break_the_identity() -> None:
+    from tickerkit.resolve import ResolvedAsset
+
+    respx.get(f"{DEMO_ROOT}/coins/bitcoin").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "bitcoin",
+                "symbol": "btc",
+                "name": "Bitcoin",
+                "links": ["not", "a", "map"],
+                "description": "flat text instead of a language map",
+                "platforms": ["not", "a", "map"],
+                "categories": [None, 42, "Layer 1"],
+            },
+        )
+    )
+    _config, http, ctx = _context()
+    provider = CoinGeckoProvider(ctx)
+
+    identity = await provider.fetch_identity(
+        ResolvedAsset(query="BTC", symbol="BTC", coingecko_id="bitcoin")
+    )
+
+    assert identity is not None
+    assert identity.name == "Bitcoin"
+    assert identity.categories == ("Layer 1",)
+    assert identity.description is None
+    await http.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_pro_api_key_switches_base_url_and_header() -> None:
     """A Pro key must use pro-api + x-cg-pro-api-key; a Demo key api + x-cg-demo-api-key."""
     from tickerkit.providers.base import ProviderContext as PC
