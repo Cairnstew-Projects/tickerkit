@@ -241,7 +241,6 @@ class CoinPaprikaProvider(Provider):
             data, url = cached, None
         else:
             data, url = await self._get(f"/coins/{path_segment(coin_id)}")
-            await self.ctx.remember(cache_key, data, self.ctx.config.cache_ttl * 10)
         if not isinstance(data, dict):
             raise ProviderError(
                 self.name,
@@ -249,6 +248,8 @@ class CoinPaprikaProvider(Provider):
                 "expected an object",
             )
         data = cast("dict[str, Any]", data)
+        if not hit:
+            await self.ctx.remember(cache_key, data, self.ctx.config.cache_ttl * 10)
 
         links = mapping(data.get("links"))
         blog = _blogs(data.get("links_extended"))
@@ -313,7 +314,6 @@ class CoinPaprikaProvider(Provider):
             data, url = await self._get(
                 f"/tickers/{path_segment(coin_id)}", {"quotes": quote}
             )
-            await self.ctx.remember(cache_key, data)
         if not isinstance(data, dict):
             raise ProviderError(
                 self.name,
@@ -321,6 +321,8 @@ class CoinPaprikaProvider(Provider):
                 "expected an object",
             )
         data = cast("dict[str, Any]", data)
+        if not hit:
+            await self.ctx.remember(cache_key, data)
 
         quotes = mapping(data.get("quotes"))
         # CoinPaprika keys quotes by *uppercase* currency. Only the requested currency is

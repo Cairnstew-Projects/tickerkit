@@ -247,13 +247,14 @@ class CoinGeckoProvider(Provider):
             data, url = cached, None
         else:
             data, url = await self._get(path, params)
-            await self.ctx.remember(cache_key, data, self.ctx.config.cache_ttl * 5)
         if not isinstance(data, dict):
             raise ProviderError(
                 self.name,
                 f"CoinGecko {path} returned {type(data).__name__}, expected an object",
             )
         data = cast("dict[str, Any]", data)
+        if not hit:
+            await self.ctx.remember(cache_key, data, self.ctx.config.cache_ttl * 5)
 
         links_raw = mapping(data.get("links"))
         repos = mapping(links_raw.get("repos_url"))
