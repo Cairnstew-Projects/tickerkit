@@ -245,13 +245,16 @@ class HttpClient:
     ) -> None:
         # `config` is only needed to derive what the caller did not supply; `view`
         # passes an explicit limiter and policy, so it has nothing to derive from.
-        if config is None and (limiter is None or retry is None):
-            raise ValueError("config is required unless limiter and retry are given")
-        self._policy = retry or RetryPolicy.from_config(config)  # type: ignore[arg-type]
+        if retry is None:
+            if config is None:
+                raise ValueError("config is required unless limiter and retry are given")
+            retry = RetryPolicy.from_config(config)
+        self._policy = retry
         if limiter is not None:
             self._limiter = limiter
         else:
-            assert config is not None
+            if config is None:
+                raise ValueError("config is required unless limiter and retry are given")
             self._limiter = RateLimiter(config.rate_limit_rpm, name="http")
         self._owns_client = client is None
         self.source = source

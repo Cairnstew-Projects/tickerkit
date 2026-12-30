@@ -10,7 +10,7 @@ import html
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from urllib.parse import quote as urlquote
 
 from .models import BookLevel, DepthBand, as_utc, finite
@@ -220,7 +220,12 @@ def bar_issues(
     return tuple(issues)
 
 
-def dedupe_sorted_candles[CandleT](
+class _Timestamped(Protocol):
+    @property
+    def timestamp(self) -> datetime: ...
+
+
+def dedupe_sorted_candles[CandleT: _Timestamped](
     candles: Sequence[CandleT],
 ) -> tuple[tuple[CandleT, ...], int]:
     """Sort candles by timestamp and drop duplicates (last write wins).
@@ -230,7 +235,7 @@ def dedupe_sorted_candles[CandleT](
     """
     by_ts: dict[datetime, CandleT] = {}
     for candle in candles:
-        by_ts[candle.timestamp] = candle  # type: ignore[attr-defined]
+        by_ts[candle.timestamp] = candle
     ordered = tuple(by_ts[timestamp] for timestamp in sorted(by_ts))
     return ordered, len(candles) - len(ordered)
 

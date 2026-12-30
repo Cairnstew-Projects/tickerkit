@@ -17,8 +17,9 @@ import json
 import sys
 import textwrap
 import traceback
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 DEFAULT_NOTEBOOK = Path(__file__).resolve().parent.parent / "notebook" / "pipeline.ipynb"
 
@@ -86,7 +87,8 @@ async def run_cell(index: int, snippet: str, scope: dict[str, Any]) -> None:
     body = textwrap.indent(snippet, "    ")
     wrapper = f"async def __cell_{index}():\n{body}\n    return locals()\n"
     exec(compile(wrapper, f"<cell {index}>", "exec"), scope)
-    produced = await scope[f"__cell_{index}"]()  # type: ignore[operator]
+    cell = cast("Callable[[], Awaitable[dict[str, Any]]]", scope[f"__cell_{index}"])
+    produced = await cell()
     scope.update({k: v for k, v in produced.items() if k != "__cell"})
 
 

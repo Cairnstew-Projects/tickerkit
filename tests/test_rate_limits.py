@@ -33,7 +33,7 @@ def _kit(*names: str) -> TickerKit:
     )
 
 
-def _client(**kwargs: object) -> HttpClient:
+def _client(*, source: str = "http") -> HttpClient:
     return HttpClient(
         config=Config(
             max_retries=1,
@@ -42,7 +42,7 @@ def _client(**kwargs: object) -> HttpClient:
             # Keep the advertised-delay test honest without a minute-long suite.
             retry_max_after=0.5,
         ),
-        **kwargs,  # type: ignore[arg-type]
+        source=source,
     )
 
 
@@ -254,20 +254,21 @@ class TestSnapshotSurfacesThrottling:
         from tickerkit.render import quality_block
 
         class _S:
-            data_quality = DataQuality(
-                rate_limited=(
-                    RateLimitInfo(
-                        source="coingecko",
-                        capability=Capability.AGG_MARKET,
-                        message="HTTP 429",
-                        retry_after=30.0,
-                        limit=25,
-                        remedy="set TICKERKIT_COINGECKO_API_KEY",
-                    ),
+            def __init__(self) -> None:
+                self.data_quality = DataQuality(
+                    rate_limited=(
+                        RateLimitInfo(
+                            source="coingecko",
+                            capability=Capability.AGG_MARKET,
+                            message="HTTP 429",
+                            retry_after=30.0,
+                            limit=25,
+                            remedy="set TICKERKIT_COINGECKO_API_KEY",
+                        ),
+                    )
                 )
-            )
 
-        out = quality_block(_S())  # type: ignore[arg-type]
+        out = quality_block(_S())
         assert "rate limit" in out
         assert "coingecko/agg_market" in out
         assert "TICKERKIT_COINGECKO_API_KEY" in out

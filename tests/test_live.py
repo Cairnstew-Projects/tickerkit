@@ -13,15 +13,14 @@ from __future__ import annotations
 import pytest
 
 import tickerkit
+from tickerkit.models import TickerSnapshot
 
 pytestmark = pytest.mark.live
 
 
-def _cg_throttled(snap: object) -> bool:
+def _cg_throttled(snap: TickerSnapshot) -> bool:
     """Whether CoinGecko refused us (keyless access is IP-rate-limited)."""
-    return any(
-        e.provider == "coingecko" for e in snap.data_quality.errors  # type: ignore[attr-defined]
-    )
+    return any(e.provider == "coingecko" for e in snap.data_quality.errors)
 
 
 @pytest.mark.asyncio

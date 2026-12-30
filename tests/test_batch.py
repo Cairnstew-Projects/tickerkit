@@ -135,7 +135,7 @@ class TestBatchBasics:
         assert counting.calls.count("resolve") == 2, "the repeat spent another request"
 
     async def test_one_broken_ticker_does_not_sink_the_batch(
-        self, counting: type[CountingProvider]
+        self, counting: type[CountingProvider], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A snapshot-level failure must not take the other tickers down with it.
 
@@ -150,7 +150,7 @@ class TestBatchBasics:
                 raise RuntimeError("nope")
             return await real(ticker, config, http, overrides)
 
-        kit._assemble = explode  # type: ignore[method-assign]
+        monkeypatch.setattr(kit, "_assemble", explode)
 
         results = await kit.get_tickers(["BTC", "BOOM"], return_exceptions=True)
         assert results[0].query == "BTC"
