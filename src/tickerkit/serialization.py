@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import types
-from collections.abc import Sequence
+from collections.abc import Buffer, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -50,7 +50,7 @@ def finite(value: object) -> float | None:
     """Coerce to ``float`` or ``None``, rejecting NaN/inf so it never reaches JSON."""
     if value is None or isinstance(value, bool):
         return None
-    if not isinstance(value, (str, bytes, bytearray, SupportsFloat, SupportsIndex)):
+    if not isinstance(value, (str, Buffer, SupportsFloat, SupportsIndex)):
         return None
     try:
         out = float(value)
