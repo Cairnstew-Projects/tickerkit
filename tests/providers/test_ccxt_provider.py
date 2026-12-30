@@ -229,13 +229,15 @@ class TestOrderBook:
         await http.aclose()
 
     @pytest.mark.asyncio
-    async def test_empty_book_is_reported_not_zeroed(self) -> None:
+    async def test_empty_book_is_reported_not_zeroed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         stub = StubExchange(FULL_HAS, SPOT_MARKETS)
 
         async def empty(symbol: str, limit: int = 20) -> dict[str, Any]:
             return {"bids": [], "asks": [], "timestamp": NOW_MS}
 
-        stub.fetch_order_book = empty  # type: ignore[method-assign]
+        monkeypatch.setattr(stub, "fetch_order_book", empty)
         provider, ctx, http = make_provider(stub)
 
         assert await provider.fetch_orderbooks(asset()) == ()
@@ -333,13 +335,15 @@ class TestDerivatives:
         await http.aclose()
 
     @pytest.mark.asyncio
-    async def test_zero_open_interest_is_not_reported_as_missing(self) -> None:
+    async def test_zero_open_interest_is_not_reported_as_missing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         stub = StubExchange(FULL_HAS, SPOT_MARKETS)
 
         async def zero_oi(symbol: str) -> dict[str, Any]:
             return {"symbol": symbol, "openInterestAmount": 0.0, "timestamp": NOW_MS}
 
-        stub.fetch_open_interest = zero_oi  # type: ignore[method-assign]
+        monkeypatch.setattr(stub, "fetch_open_interest", zero_oi)
         provider, _ctx, http = make_provider(stub)
 
         derivs = await provider.fetch_derivatives(asset())

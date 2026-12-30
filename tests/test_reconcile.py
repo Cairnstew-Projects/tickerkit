@@ -47,8 +47,17 @@ def venue(
     )
 
 
-def snapshot_with(venues: tuple[VenueTicker, ...], **market_kwargs: object) -> TickerSnapshot:
-    market = Market(quote_currency="USD", **market_kwargs)  # type: ignore[arg-type]
+def snapshot_with(
+    venues: tuple[VenueTicker, ...],
+    *,
+    aggregated_price: float | None = None,
+    provenance: dict[str, Provenance] | None = None,
+) -> TickerSnapshot:
+    market = Market(
+        quote_currency="USD",
+        aggregated_price=aggregated_price,
+        provenance={} if provenance is None else provenance,
+    )
     return TickerSnapshot(
         identity=Identity(symbol="BTC", coingecko_id="bitcoin"),
         market=market,

@@ -9,11 +9,20 @@ from __future__ import annotations
 
 import math
 import types
-from collections.abc import Sequence
+from collections.abc import Buffer, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, Union, cast, get_args, get_origin, get_type_hints
+from typing import (
+    Any,
+    SupportsFloat,
+    SupportsIndex,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 
 def utcnow() -> datetime:
@@ -41,8 +50,10 @@ def finite(value: object) -> float | None:
     """Coerce to ``float`` or ``None``, rejecting NaN/inf so it never reaches JSON."""
     if value is None or isinstance(value, bool):
         return None
+    if not isinstance(value, (str, Buffer, SupportsFloat, SupportsIndex)):
+        return None
     try:
-        out = float(value)  # type: ignore[arg-type]
+        out = float(value)
     except (TypeError, ValueError, OverflowError):
         return None
     return out if math.isfinite(out) else None
@@ -65,9 +76,11 @@ def jsonify(value: Any) -> Any:
             return hook()
         return {f.name: jsonify(getattr(value, f.name)) for f in fields(value)}
     if isinstance(value, dict):
-        return {str(k): jsonify(v) for k, v in value.items()}  # type: ignore[var-annotated]
+        mapping = cast("dict[object, object]", value)
+        return {str(k): jsonify(v) for k, v in mapping.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [jsonify(v) for v in value]  # type: ignore[var-annotated]
+        items = cast("Sequence[object] | set[object] | frozenset[object]", value)
+        return [jsonify(v) for v in items]
     return str(value)
 
 

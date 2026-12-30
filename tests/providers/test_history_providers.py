@@ -28,6 +28,7 @@ from tickerkit.models import (
 )
 from tickerkit.providers.base import Provider, ProviderContext, provenance_for
 from tickerkit.providers.ccxt_provider import (
+    CcxtProvider,
     _candles_from_rows,
     _exchange_max_limit,
     _ohlcv_fetcher,
@@ -49,10 +50,13 @@ def _context(config: Config | None = None) -> tuple[Config, HttpClient, Provider
     return config, http, ProviderContext(config=config, http=http, cache=MemoryCache())
 
 
-def _request(**kwargs: object) -> HistoryRequest:
-    values: dict[str, object] = {"timeframe": "1d"}
-    values.update(kwargs)
-    return HistoryRequest(**values)  # type: ignore[arg-type]
+def _request(
+    *,
+    timeframe: str = "1d",
+    start: datetime | None = None,
+    end: datetime | None = None,
+) -> HistoryRequest:
+    return HistoryRequest(timeframe=timeframe, start=start, end=end)
 
 
 # --------------------------------------------------------------------------- coingecko
@@ -457,13 +461,13 @@ class TestCcxtPager:
         assert candles[0].close == 1.5 and candles[0].is_ohlcv
 
     def test_row_conversion_tolerates_non_row_and_non_finite_values(self) -> None:
-        rows = [
+        rows: list[object] = [
             [START_MS, 1.0, 2.0, 0.5, 1.5, 10.0],
             None,
             ["not-a-timestamp", 1.0, 2.0, 0.5, 1.5, 10.0],
             [float("inf"), 1.0, 2.0, 0.5, 1.5, 10.0],
         ]
-        candles, dropped = _candles_from_rows(rows)  # type: ignore[arg-type]
+        candles, dropped = _candles_from_rows(rows)
         assert len(candles) == 1 and dropped == 3
 
     def test_row_conversion_reads_optional_quote_volume_and_trade_count(self) -> None:
@@ -788,9 +792,7 @@ class _FakeDerivativesExchange:
 
 def _deriv_provider(
     exchange: _FakeDerivativesExchange, *, history_max_calls: int = 25
-) -> tuple[object, ProviderContext, HttpClient]:
-    from tickerkit.providers.ccxt_provider import CcxtProvider
-
+) -> tuple[CcxtProvider, ProviderContext, HttpClient]:
     config = Config(
         exchanges=("stub",),
         perp_exchanges=("stub",),
@@ -848,7 +850,7 @@ class TestCcxtDerivativesHistory:
             end=datetime(2024, 1, 5, tzinfo=UTC),
         )
 
-        series = await provider.fetch_derivatives_history(_deriv_asset(), request)  # type: ignore[attr-defined]
+        series = await provider.fetch_derivatives_history(_deriv_asset(), request)
 
         by_kind = {item.kind: item for item in series}
         assert set(by_kind) == {
@@ -904,7 +906,7 @@ class TestCcxtDerivativesHistory:
             end=datetime(2024, 1, 8, tzinfo=UTC),
         )
 
-        series = await provider.fetch_derivatives_history(_deriv_asset(), request)  # type: ignore[attr-defined]
+        series = await provider.fetch_derivatives_history(_deriv_asset(), request)
 
         funding_series = next(item for item in series if item.kind == "funding_rate")
         coverage = funding_series.coverage
@@ -922,7 +924,7 @@ class TestCcxtDerivativesHistory:
         exchange = _FakeDerivativesExchange([], [], has_funding=False, has_oi=False)
         provider, ctx, http = _deriv_provider(exchange)
 
-        series = await provider.fetch_derivatives_history(  # type: ignore[attr-defined]
+        series = await provider.fetch_derivatives_history(
             _deriv_asset(), _request()
         )
 
