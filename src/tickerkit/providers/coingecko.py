@@ -125,8 +125,7 @@ class CoinGeckoProvider(Provider):
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> tuple[Any, str]:
         url = self._url(path, params)
         # CoinGecko counts *every* request, including 4xx/5xx, so throttle before each.
-        await self.ctx.throttle()
-        payload: Any = await self.ctx.http.get_json(url, headers=self._headers or None)
+        payload: Any = await self.ctx.get_json(url, headers=self._headers or None)
         self._reject_error_envelope(path, payload)
         return payload, url
 

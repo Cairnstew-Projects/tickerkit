@@ -334,6 +334,29 @@ class TestDefiLlamaHistory:
         assert [c.close for c in series[0].candles] == [42000.0]
         await http.aclose()
 
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_non_finite_point_timestamps_are_dropped_not_fatal(self) -> None:
+        respx.get(url__startswith=f"{COINS_BASE_URL}/chart/").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    '{"coins":{"coingecko:bitcoin":{"prices":['
+                    '{"timestamp":NaN,"price":42000.0},'
+                    '{"timestamp":1704153600,"price":43000.0},'
+                    '{"timestamp":Infinity,"price":44000.0}]}}}'
+                ),
+            )
+        )
+        _config, http, ctx = _context()
+        provider = DefiLlamaProvider(ctx)
+        asset = ResolvedAsset(query="BTC", symbol="BTC", coingecko_id="bitcoin")
+
+        series = await provider.fetch_history(asset, _request())
+
+        assert [c.close for c in series[0].candles] == [43000.0]
+        await http.aclose()
+
 
 # --------------------------------------------------------------------------- ccxt pager
 
@@ -917,6 +940,21 @@ class TestCcxtDerivativesHistory:
         assert len(coverage.gaps) == 1
         assert coverage.gaps[0].missing == 1
         assert coverage.missing == 4  # 8 expected intervals, 4 observed
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    async def test_non_dict_history_records_are_skipped(self) -> None:
+        funding, oi = _deriv_rows([1])
+        funding_rows: list[object] = [*funding, None, "not-a-record"]
+        oi_rows: list[object] = [*oi, False]
+        exchange = _FakeDerivativesExchange(funding_rows, oi_rows)  # type: ignore[arg-type]
+        provider, _ctx, http = _deriv_provider(exchange)
+
+        series = await provider.fetch_derivatives_history(_deriv_asset(), _request())
+
+        by_kind = {item.kind: item for item in series}
+        assert [c.close for c in by_kind["funding_rate"].candles] == [0.0001]
+        assert [c.close for c in by_kind["open_interest_contracts"].candles] == [100.0]
         await http.aclose()
 
     @pytest.mark.asyncio

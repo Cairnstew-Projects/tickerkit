@@ -78,6 +78,7 @@ from .ccxt_helpers import (
     _parse_interval,
     _prefer_quote,
     _rank_markets,
+    _record_rows,
     _record_timestamp,
     _valid_ohlcv_row,
 )
@@ -922,7 +923,7 @@ class CcxtProvider(Provider):
             return cast("list[dict[str, Any]]", rows)
 
         if start_ms is None:
-            raw = await fetch(None, page_limit)
+            raw = _record_rows(await fetch(None, page_limit))
             calls, truncated = 1, False
         else:
             raw, calls, truncated = await _paginate_records(
@@ -948,33 +949,18 @@ class CcxtProvider(Provider):
                     HistoryCandle(timestamp=timestamp, close=interval_hours)
                 )
 
-        out: list[HistorySeries] = []
-        note = f"walk stopped after {calls} page(s)" if truncated else None
-        for kind, candles in (
-            ("funding_rate", rate_candles),
-            ("funding_interval_hours", interval_candles),
-        ):
-            ordered = normalise_candles(candles, request, align=True)
-            if not ordered:
-                continue
-            coverage = build_coverage(
-                [c.timestamp for c in ordered],
-                request,
-                calls=calls,
-                truncated=truncated,
-                note=note,
-            )
-            out.append(
-                self._derivative_series(
-                    exchange=exchange,
-                    exchange_id=exchange_id,
-                    market=market,
-                    request=request,
-                    kind=kind,
-                    candles=ordered,
-                    coverage=coverage,
-                )
-            )
+        out = self._build_derivative_series(
+            exchange=exchange,
+            exchange_id=exchange_id,
+            market=market,
+            request=request,
+            kinds_and_candles=(
+                ("funding_rate", rate_candles),
+                ("funding_interval_hours", interval_candles),
+            ),
+            calls=calls,
+            truncated=truncated,
+        )
         if not any(series.kind == "funding_interval_hours" for series in out):
             self.ctx.note_missing(
                 f"history.derivatives.funding_interval_hours.ccxt:{exchange_id}",
@@ -1017,7 +1003,7 @@ class CcxtProvider(Provider):
             return cast("list[dict[str, Any]]", rows)
 
         if start_ms is None:
-            raw = await fetch(None, page_limit)
+            raw = _record_rows(await fetch(None, page_limit))
             calls, truncated = 1, False
         else:
             raw, calls, truncated = await _paginate_records(
@@ -1055,13 +1041,46 @@ class CcxtProvider(Provider):
             if value is not None:
                 quotes.append(HistoryCandle(timestamp=timestamp, close=value))
 
-        out: list[HistorySeries] = []
+        out = self._build_derivative_series(
+            exchange=exchange,
+            exchange_id=exchange_id,
+            market=market,
+            request=request,
+            kinds_and_candles=(
+                ("open_interest_contracts", contracts),
+                ("open_interest_base", bases),
+                ("open_interest_quote", quotes),
+            ),
+            calls=calls,
+            truncated=truncated,
+        )
+        if inverse:
+            self.ctx.note_missing(
+                f"history.derivatives.open_interest_base.ccxt:{exchange_id}",
+                f"contractSize={contract_size} indicates an inverse contract; "
+                "open-interest base history was not converted to avoid wrong units",
+            )
+        if not out:
+            self.ctx.note_missing(
+                f"history.derivatives.ccxt:{exchange_id}",
+                f"{exchange_id} returned no open-interest history for this window",
+            )
+        return out
+
+    def _build_derivative_series(
+        self,
+        *,
+        exchange: Any,
+        exchange_id: str,
+        market: MarketRef,
+        request: HistoryRequest,
+        kinds_and_candles: Sequence[tuple[str, list[HistoryCandle]]],
+        calls: int,
+        truncated: bool,
+    ) -> list[HistorySeries]:
         note = f"walk stopped after {calls} page(s)" if truncated else None
-        for kind, candles in (
-            ("open_interest_contracts", contracts),
-            ("open_interest_base", bases),
-            ("open_interest_quote", quotes),
-        ):
+        out: list[HistorySeries] = []
+        for kind, candles in kinds_and_candles:
             ordered = normalise_candles(candles, request, align=True)
             if not ordered:
                 continue
@@ -1082,17 +1101,6 @@ class CcxtProvider(Provider):
                     candles=ordered,
                     coverage=coverage,
                 )
-            )
-        if inverse:
-            self.ctx.note_missing(
-                f"history.derivatives.open_interest_base.ccxt:{exchange_id}",
-                f"contractSize={contract_size} indicates an inverse contract; "
-                "open-interest base history was not converted to avoid wrong units",
-            )
-        if not out:
-            self.ctx.note_missing(
-                f"history.derivatives.ccxt:{exchange_id}",
-                f"{exchange_id} returned no open-interest history for this window",
             )
         return out
 

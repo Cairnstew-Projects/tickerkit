@@ -53,8 +53,7 @@ class CoinMarketCapProvider(Provider):
 
     async def _get(self, path: str, params: dict[str, Any]) -> tuple[dict[str, Any], str]:
         url = build_url(f"{BASE_URL}{path}", params=params)
-        await self.ctx.throttle()
-        payload = await self.ctx.http.get_json(url, headers=self._headers)
+        payload = await self.ctx.get_json(url, headers=self._headers)
         if not isinstance(payload, dict):
             raise ProviderError(
                 self.name,

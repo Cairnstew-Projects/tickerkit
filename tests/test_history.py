@@ -188,6 +188,11 @@ class TestNormaliseCandles:
         out = normalise_candles(candles, request)
         assert [c.timestamp.day for c in out] == [3, 4]
 
+    @pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+    def test_limit_must_be_a_positive_integer(self, limit: object) -> None:
+        with pytest.raises(ValueError, match="positive integer"):
+            HistoryRequest(timeframe="1d", limit=limit)  # type: ignore[arg-type]
+
 
 class TestHistoryConsensus:
     def test_no_ohlcv_source_yields_no_consensus(self) -> None:

@@ -326,6 +326,11 @@ class HistoryRequest:
     limit: int | None = None
     include_derivatives: bool = False
 
+    def __post_init__(self) -> None:
+        limit: object = self.limit
+        if limit is not None and (type(limit) is not int or limit <= 0):
+            raise ValueError("limit must be a positive integer or None")
+
     def _json_hook(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             f.name: jsonify(getattr(self, f.name))

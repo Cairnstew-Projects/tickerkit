@@ -120,8 +120,7 @@ class CoinPaprikaProvider(Provider):
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> tuple[Any, str]:
         url = build_url(f"{BASE_URL}{path}", params=params)
-        await self.ctx.throttle()
-        payload: Any = await self.ctx.http.get_json(url)
+        payload: Any = await self.ctx.get_json(url)
         return payload, url
 
     # -- resolve ----------------------------------------------------------------------
