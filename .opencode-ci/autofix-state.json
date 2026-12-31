@@ -403,6 +403,15 @@
           "outcome": "pending"
         }
       ]
+    },
+    "pr-54": {
+      "attempts": [
+        {
+          "issue": 54,
+          "at": "2026-12-31T00:49:46.017099742Z",
+          "outcome": "pending"
+        }
+      ]
     }
   },
   "events": [
@@ -872,6 +881,12 @@
       "fingerprint": "pr-53",
       "issue": 53,
       "at": "2026-12-31T00:47:35.442295808Z"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "pr-54",
+      "issue": 54,
+      "at": "2026-12-31T00:49:46.017099742Z"
     }
   ]
 }
