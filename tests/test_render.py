@@ -16,6 +16,10 @@ from tickerkit.models import (
     DataQuality,
     DerivativesData,
     Discrepancy,
+    HistoryCandle,
+    HistoryRequest,
+    HistoryResult,
+    HistorySeries,
     Identity,
     Market,
     MissingField,
@@ -41,11 +45,14 @@ from tickerkit.render import (
     fmt_pct,
     fmt_price,
     fmt_time,
+    history_derivatives_table,
     onchain_block,
     orderbook_table,
     plural,
     provenance_table,
     quality_block,
+    render_history_markdown,
+    render_history_report,
     render_markdown,
     render_report,
     rows_to_csv,
@@ -432,6 +439,77 @@ class TestPipelineShapes:
         assert row["status"] == "degraded"
         assert row["usable"] is True
         assert row["degraded"] is True
+
+
+class TestHistoryDerivativesReport:
+    @staticmethod
+    def _result(*, with_derivatives: bool) -> HistoryResult:
+        moment = utcnow()
+        series: list[HistorySeries] = [
+            HistorySeries(
+                source="ccxt:binance",
+                symbol="BTC",
+                timeframe="1d",
+                quote_currency="USD",
+                candles=(HistoryCandle(timestamp=moment, close=100.0),),
+            )
+        ]
+        if with_derivatives:
+            series.extend(
+                [
+                    HistorySeries(
+                        source="ccxt:binance",
+                        symbol="BTC/USDT:USDT",
+                        timeframe="1d",
+                        quote_currency="USD",
+                        kind="funding_rate",
+                        candles=(HistoryCandle(timestamp=moment, close=0.0005),),
+                    ),
+                    HistorySeries(
+                        source="ccxt:binance",
+                        symbol="BTC/USDT:USDT",
+                        timeframe="1d",
+                        quote_currency="USD",
+                        kind="open_interest_quote",
+                        candles=(HistoryCandle(timestamp=moment, close=7_600_000_000.0),),
+                    ),
+                ]
+            )
+        return HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=HistoryRequest(timeframe="1d", include_derivatives=with_derivatives),
+            data_quality=DataQuality(),
+            series=tuple(series),
+        )
+
+    def test_derivatives_table_shows_latest_values_with_units(self) -> None:
+        out = history_derivatives_table(self._result(with_derivatives=True))
+        assert "funding_rate" in out
+        assert "+0.0500%" in out
+        assert "open_interest_quote" in out
+        assert "7.60B quote" in out
+
+    def test_report_exposes_derivatives_section(self) -> None:
+        result = self._result(with_derivatives=True)
+        out = render_history_report(result, sections=("summary", "derivatives"))
+        assert "--- DERIVATIVES ---" in out
+        assert "funding_rate" in out
+
+    def test_report_marks_absence_of_derivatives_history(self) -> None:
+        result = self._result(with_derivatives=False)
+        assert "(no derivatives history)" in history_derivatives_table(result)
+        out = render_history_report(result, sections=("derivatives",))
+        assert "(no derivatives history)" in out
+
+    def test_default_report_omits_derivatives_when_not_requested(self) -> None:
+        result = self._result(with_derivatives=False)
+        assert "--- DERIVATIVES ---" not in render_history_report(result)
+        assert "--- DERIVATIVES ---" not in render_history_markdown(result)
+
+    def test_default_report_includes_requested_derivatives(self) -> None:
+        result = self._result(with_derivatives=True)
+        assert "--- DERIVATIVES ---" in render_history_report(result)
+        assert "--- DERIVATIVES ---" in render_history_markdown(result)
 
 
 class TestEmptySnapshot:

@@ -153,7 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAMES",
         help=(
             "comma-separated sections for --report/--markdown, e.g. summary,venues; "
-            "history uses summary,sources,consensus,quality,provenance "
+            "history uses summary,sources,consensus,derivatives,quality,provenance "
             "(default: every section that format normally prints)"
         ),
     )

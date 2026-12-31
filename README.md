@@ -445,12 +445,13 @@ Passing `include_derivatives=True` (CLI: `--derivatives`) adds per-interval deri
 history on the same coverage contract: funding rate, funding interval, and open interest
 (contracts/base/quote), carried as `HistorySeries` entries with kinds `funding_rate`,
 `funding_interval_hours`, `open_interest_contracts`, `open_interest_base` and
-`open_interest_quote`. They appear in `--json`, `--csv` and the `derivatives` DataFrame;
+`open_interest_quote`. They appear in `--json`, `--csv`, the `derivatives` report section
+and the `derivatives` DataFrame;
 providers without a derivatives history feed are recorded in `providers_skipped`, never
 failing the price history. When the option is off, existing history output is unchanged.
 
 ```python
-print(tickerkit.render_history_report(result))      # summary + sources + consensus
+print(tickerkit.render_history_report(result))      # summary + sources + consensus + derivatives
 result.to_dataframes()                              # {"history": long form, "consensus": ...}
 tickerkit.history_flat_metrics(result)              # one pipeline row, with completeness flags
 ```
@@ -875,7 +876,7 @@ tickerkit --tickers-file -             # read the ticker list from stdin instead
 tickerkit BTC ETH SOL --metrics        # one flat JSON row per asset (an array)
 tickerkit BTC ETH --concurrency 2      # be gentler on sockets; same requests/minute
 tickerkit BTC --history --timeframe 1d --start 2017-01-01 --end 2024-01-01
-tickerkit BTC --history --report       # full history report (sources + consensus + quality)
+tickerkit BTC --history --report       # full history report (sources + consensus + derivatives + quality)
 tickerkit BTC --history --metrics      # one flat history row with completeness flags
 tickerkit BTC --history --jsonl        # one compact JSON history object on a single line
 tickerkit BTC --history --csv          # consensus candles as CSV (or every source candle)
