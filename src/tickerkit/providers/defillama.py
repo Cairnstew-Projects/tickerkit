@@ -109,8 +109,7 @@ class DefiLlamaProvider(Provider):
         )
         if hit:
             return _as_rows(cached), True, cache_age
-        await self.ctx.throttle()
-        rows = _as_rows(await self.ctx.http.get_json(f"{BASE_URL}/protocols"))
+        rows = _as_rows(await self.ctx.get_json(f"{BASE_URL}/protocols"))
         await self.ctx.remember("defillama:protocols", rows, _PROTOCOLS_TTL)
         return rows, False, None
 
@@ -120,8 +119,7 @@ class DefiLlamaProvider(Provider):
         cached, hit, cache_age = await self.ctx.cached("defillama:chains", _CHAINS_TTL)
         if hit:
             return _as_rows(cached), True, cache_age
-        await self.ctx.throttle()
-        rows = _as_rows(await self.ctx.http.get_json(f"{BASE_URL}/v2/chains"))
+        rows = _as_rows(await self.ctx.get_json(f"{BASE_URL}/v2/chains"))
         await self.ctx.remember("defillama:chains", rows, _CHAINS_TTL)
         return rows, False, None
 
@@ -394,8 +392,7 @@ class DefiLlamaProvider(Provider):
         segment = path_segment(slug)
         url = f"{BASE_URL}/protocol/{segment}"
         try:
-            await self.ctx.throttle()
-            payload = await self.ctx.http.get_json(url)
+            payload = await self.ctx.get_json(url)
             if not isinstance(payload, dict):
                 raise ProviderError(
                     "defillama",
@@ -561,8 +558,7 @@ class DefiLlamaProvider(Provider):
                 params["start"] = cursor
             url = build_url(f"{COINS_BASE_URL}/chart/{urlquote(key, safe=':')}", params=params)
 
-            await self.ctx.throttle()
-            payload = await self.ctx.http.get_json(url)
+            payload = await self.ctx.get_json(url)
             calls += 1
             entry = (
                 _llama_coin_entry(cast("dict[str, Any]", payload), key)
@@ -578,8 +574,8 @@ class DefiLlamaProvider(Provider):
             for point in page:
                 if not isinstance(point, dict):
                     continue
-                raw_ts = cast("dict[str, Any]", point).get("timestamp")
-                if not isinstance(raw_ts, (int, float)) or isinstance(raw_ts, bool):
+                raw_ts = finite(cast("dict[str, Any]", point).get("timestamp"))
+                if raw_ts is None:
                     continue
                 timestamp = int(raw_ts)
                 newest = timestamp if newest is None else max(newest, timestamp)
@@ -687,8 +683,8 @@ def _llama_coin_entry(payload: dict[str, Any], key: str) -> dict[str, Any] | Non
 def _point_ts(point: Any) -> int:
     """A ``/chart`` price point's epoch seconds, or ``0`` when unusable."""
     if isinstance(point, dict):
-        value = cast("dict[str, Any]", point).get("timestamp")
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = finite(cast("dict[str, Any]", point).get("timestamp"))
+        if value is not None:
             return int(value)
     return 0
 

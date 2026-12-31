@@ -452,6 +452,17 @@ async def _paginate_records(
     return rows, calls, truncated
 
 
+def _record_rows(raw: object) -> list[dict[str, Any]]:
+    """The dict elements of an untrusted ccxt record page."""
+    if not isinstance(raw, list):
+        return []
+    return [
+        cast("dict[str, Any]", item)
+        for item in cast("list[object]", raw)
+        if isinstance(item, dict)
+    ]
+
+
 def _record_timestamp_ms(record: object) -> int | None:
     """Millisecond timestamp from a ccxt unified record, falling back to raw ``info``."""
     if not isinstance(record, dict):
@@ -522,6 +533,7 @@ __all__ = [
     "_parse_interval",
     "_prefer_quote",
     "_rank_markets",
+    "_record_rows",
     "_record_timestamp",
     "_record_timestamp_ms",
     "_valid_ohlcv_row",

@@ -174,6 +174,11 @@ class ProviderContext:
         if self.limiter is not None:
             await self.limiter.acquire()
 
+    async def get_json(self, url: str, *, headers: dict[str, str] | None = None) -> Any:
+        """GET JSON after waiting for this provider's rate-limit slot."""
+        await self.throttle()
+        return await self.http.get_json(url, headers=headers)
+
     async def cached(self, key: str, ttl: float) -> tuple[Any | None, bool, float | None]:
         """Return ``(value, was_cached, age_seconds)`` from the TTL cache.
 

@@ -24,29 +24,42 @@ from typing import Any, cast
 DEFAULT_NOTEBOOK = Path(__file__).resolve().parent.parent / "notebook" / "pipeline.ipynb"
 
 
-def check_format(notebook: dict[str, Any]) -> list[str]:
+def check_format(notebook: object) -> list[str]:
     """Structural problems nbformat would reject, checked without the dependency."""
+    if not isinstance(notebook, dict):
+        return [f"expected a JSON object, got {type(notebook).__name__}"]
+    doc = cast("dict[str, Any]", notebook)
     problems: list[str] = []
-    if notebook.get("nbformat") != 4:
-        problems.append(f"expected nbformat 4, got {notebook.get('nbformat')}")
-    if "cells" not in notebook:
-        problems.append("no cells key")
+    if doc.get("nbformat") != 4:
+        problems.append(f"expected nbformat 4, got {doc.get('nbformat')}")
+    cells = doc.get("cells")
+    if not isinstance(cells, list):
+        problems.append("cells must be a list")
         return problems
-    for index, cell in enumerate(notebook["cells"]):
-        kind = cell.get("cell_type")
+    for index, cell in enumerate(cast("list[object]", cells)):
+        if not isinstance(cell, dict):
+            problems.append(f"cell {index}: expected an object, got {type(cell).__name__}")
+            continue
+        entry = cast("dict[str, Any]", cell)
+        kind = entry.get("cell_type")
         if kind not in ("markdown", "code", "raw"):
             problems.append(f"cell {index}: unknown cell_type {kind!r}")
             continue
-        source = cell.get("source")
-        if not isinstance(source, list) or not all(isinstance(x, str) for x in source):
+        source = entry.get("source")
+        if not isinstance(source, list) or not all(
+            isinstance(x, str) for x in cast("list[object]", source)
+        ):
             problems.append(f"cell {index}: source must be a list of strings")
         if kind == "code":
-            if "outputs" not in cell or "execution_count" not in cell:
+            if "outputs" not in entry or "execution_count" not in entry:
                 problems.append(f"cell {index}: code cell missing outputs/execution_count")
-            if not source or not source[0].strip():
+            if not isinstance(source, list) or not source or not str(source[0]).strip():
                 problems.append(f"cell {index}: empty code cell")
-    kernelspec = notebook.get("metadata", {}).get("kernelspec", {})
-    if not kernelspec.get("name"):
+    metadata = doc.get("metadata")
+    kernelspec: object = {}
+    if isinstance(metadata, dict):
+        kernelspec = cast("dict[str, Any]", metadata).get("kernelspec", {})
+    if not isinstance(kernelspec, dict) or not cast("dict[str, Any]", kernelspec).get("name"):
         problems.append("missing kernelspec.name")
     return problems
 
