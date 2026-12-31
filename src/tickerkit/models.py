@@ -28,7 +28,17 @@ if TYPE_CHECKING:
 
 #: Current wire-schema version. Bump on any additive or behavioural shape change so a
 #: consumer can tell a payload written by an older release from a current one.
-SCHEMA_VERSION = "1.5"
+SCHEMA_VERSION = "1.6"
+
+#: Optional per-bar history fields omitted from JSON when the source did not publish them.
+_OPTIONAL_CANDLE_FIELDS: tuple[str, ...] = (
+    "quote_volume",
+    "trade_count",
+    "taker_buy_volume",
+    "taker_sell_volume",
+    "taker_buy_quote_volume",
+    "taker_sell_quote_volume",
+)
 
 #: ``HistorySeries.kind`` values for the optional derivatives-history series.
 DERIVATIVE_HISTORY_KINDS: frozenset[str] = frozenset(
@@ -363,6 +373,10 @@ class HistoryCandle:
     volume: float | None = None
     quote_volume: float | None = None
     trade_count: int | None = None
+    taker_buy_volume: float | None = None
+    taker_sell_volume: float | None = None
+    taker_buy_quote_volume: float | None = None
+    taker_sell_quote_volume: float | None = None
 
     @property
     def is_ohlcv(self) -> bool:
@@ -370,16 +384,16 @@ class HistoryCandle:
         return self.open is not None and self.high is not None and self.low is not None
 
     def _json_hook(self) -> dict[str, Any]:
-        """Omit optional quote-volume/trade-count fields the source did not publish."""
+        """Omit optional flow fields the source did not publish."""
         out: dict[str, Any] = {
             f.name: jsonify(getattr(self, f.name))
             for f in fields(self)
-            if f.name not in {"quote_volume", "trade_count"}
+            if f.name not in _OPTIONAL_CANDLE_FIELDS
         }
-        if self.quote_volume is not None:
-            out["quote_volume"] = jsonify(self.quote_volume)
-        if self.trade_count is not None:
-            out["trade_count"] = jsonify(self.trade_count)
+        for name in _OPTIONAL_CANDLE_FIELDS:
+            value = getattr(self, name)
+            if value is not None:
+                out[name] = jsonify(value)
         return out
 
 
@@ -470,6 +484,10 @@ class ConsensusCandle:
     field_dispersion_pct: dict[str, float | None] = field(default_factory=dict)
     quote_volume: float | None = None
     trade_count: int | None = None
+    taker_buy_volume: float | None = None
+    taker_sell_volume: float | None = None
+    taker_buy_quote_volume: float | None = None
+    taker_sell_quote_volume: float | None = None
 
     @property
     def source_count(self) -> int:
@@ -481,12 +499,12 @@ class ConsensusCandle:
         out: dict[str, Any] = {
             f.name: jsonify(getattr(self, f.name))
             for f in fields(self)
-            if f.name not in {"quote_volume", "trade_count"}
+            if f.name not in _OPTIONAL_CANDLE_FIELDS
         }
-        if self.quote_volume is not None:
-            out["quote_volume"] = jsonify(self.quote_volume)
-        if self.trade_count is not None:
-            out["trade_count"] = jsonify(self.trade_count)
+        for name in _OPTIONAL_CANDLE_FIELDS:
+            value = getattr(self, name)
+            if value is not None:
+                out[name] = jsonify(value)
         out["source_count"] = self.source_count
         return out
 
@@ -660,10 +678,10 @@ class HistoryResult:
                     "close": candle.close,
                     "volume": candle.volume,
                 }
-                if candle.quote_volume is not None:
-                    row["quote_volume"] = candle.quote_volume
-                if candle.trade_count is not None:
-                    row["trade_count"] = candle.trade_count
+                for name in _OPTIONAL_CANDLE_FIELDS:
+                    value = getattr(candle, name)
+                    if value is not None:
+                        row[name] = value
                 history.append(row)
 
         consensus: list[dict[str, Any]] = []
@@ -680,10 +698,10 @@ class HistoryResult:
                     "n": candle.n,
                     "spread_pct": candle.spread_pct,
                 }
-                if candle.quote_volume is not None:
-                    row["quote_volume"] = candle.quote_volume
-                if candle.trade_count is not None:
-                    row["trade_count"] = candle.trade_count
+                for name in _OPTIONAL_CANDLE_FIELDS:
+                    value = getattr(candle, name)
+                    if value is not None:
+                        row[name] = value
                 consensus.append(row)
         records: dict[str, list[dict[str, Any]]] = {
             "history": history,

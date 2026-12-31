@@ -521,6 +521,72 @@ class TestCcxtPager:
         assert candles[2].quote_volume is None
         assert candles[2].trade_count is None
 
+    def test_row_conversion_reads_bounded_taker_flow_fields(self) -> None:
+        rows = [
+            [
+                START_MS,
+                1.0,
+                2.0,
+                0.5,
+                1.5,
+                10.0,
+                START_MS + DAY_MS - 1,
+                50.0,
+                4,
+                6.0,
+                30.0,
+                0,
+            ],
+            [START_MS + DAY_MS, 1.0, 2.0, 0.5, 1.5, 10.0, 15.0, 4],
+        ]
+        candles, dropped = _candles_from_rows(rows)
+        assert dropped == 0
+        raw = candles[0]
+        assert raw.taker_buy_volume == 6.0
+        assert raw.taker_sell_volume == 4.0
+        assert raw.taker_buy_quote_volume == 30.0
+        assert raw.taker_sell_quote_volume == 20.0
+        extended = candles[1]
+        assert extended.taker_buy_volume is None
+        assert extended.taker_sell_volume is None
+        assert extended.taker_buy_quote_volume is None
+        assert extended.taker_sell_quote_volume is None
+
+    def test_row_conversion_drops_taker_buy_above_bar_total(self) -> None:
+        rows = [
+            [
+                START_MS,
+                1.0,
+                2.0,
+                0.5,
+                1.5,
+                10.0,
+                START_MS + DAY_MS - 1,
+                50.0,
+                4,
+                11.0,
+                30.0,
+                0,
+            ],
+            [
+                START_MS + DAY_MS,
+                1.0,
+                2.0,
+                0.5,
+                1.5,
+                10.0,
+                START_MS + 2 * DAY_MS - 1,
+                50.0,
+                4,
+                6.0,
+                51.0,
+                0,
+            ],
+        ]
+        candles, dropped = _candles_from_rows(rows)
+        assert candles == []
+        assert dropped == 2
+
     @pytest.mark.asyncio
     async def test_binance_history_fetcher_uses_raw_klines_with_extras(self) -> None:
         class _RawBinance:

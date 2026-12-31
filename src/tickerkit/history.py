@@ -135,13 +135,24 @@ def build_history_consensus(
             "volume",
             "quote_volume",
             "trade_count",
+            "taker_buy_volume",
+            "taker_sell_volume",
+            "taker_buy_quote_volume",
+            "taker_sell_quote_volume",
         ):
             present = [
                 value
                 for candle in members.values()
                 if (value := getattr(candle, field_name)) is not None
             ]
-            if field_name in {"quote_volume", "trade_count"} and not present:
+            if field_name in {
+                "quote_volume",
+                "trade_count",
+                "taker_buy_volume",
+                "taker_sell_volume",
+                "taker_buy_quote_volume",
+                "taker_sell_quote_volume",
+            } and not present:
                 continue
             field_coverage[field_name] = len(present)
             med = _median(present)
@@ -168,6 +179,10 @@ def build_history_consensus(
                 field_dispersion_pct=field_dispersion_pct,
                 quote_volume=field_medians.get("quote_volume"),
                 trade_count=trade_count,
+                taker_buy_volume=field_medians.get("taker_buy_volume"),
+                taker_sell_volume=field_medians.get("taker_sell_volume"),
+                taker_buy_quote_volume=field_medians.get("taker_buy_quote_volume"),
+                taker_sell_quote_volume=field_medians.get("taker_sell_quote_volume"),
             )
         )
 
