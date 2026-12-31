@@ -968,6 +968,46 @@ class TestCommandLine:
         assert "DATA QUALITY" in out
         assert "SOURCES" not in out
 
+    def test_history_report_exposes_derivatives_section(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=HistoryRequest(timeframe="1d", include_derivatives=True),
+            data_quality=DataQuality(),
+            series=(
+                HistorySeries(
+                    source="ccxt:binance",
+                    symbol="BTC/USDT:USDT",
+                    timeframe="1d",
+                    quote_currency="USD",
+                    kind="funding_rate",
+                    candles=(
+                        HistoryCandle(
+                            timestamp=datetime(2024, 1, 1, tzinfo=UTC), close=0.0005
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            return result
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_history", fake)
+        assert (
+            cli.main(
+                ["BTC", "--history", "--derivatives", "--report", "--sections", "derivatives"]
+            )
+            == 0
+        )
+        out = capsys.readouterr().out
+        assert "--- DERIVATIVES ---" in out
+        assert "funding_rate" in out
+        assert "+0.0500%" in out
+
     def test_unknown_section_is_a_usage_error(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:

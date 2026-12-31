@@ -8,6 +8,7 @@ from .models import HistoryCoverage, HistoryResult
 from .render_common import (
     NA,
     fmt_compact,
+    fmt_number,
     fmt_pct,
     fmt_price,
     fmt_time,
@@ -20,7 +21,14 @@ from .render_common import (
 )
 
 #: Section names accepted by :func:`render_history_report` and its markdown form.
-_HISTORY_SECTIONS = ("summary", "sources", "consensus", "quality", "provenance")
+_HISTORY_SECTIONS = (
+    "summary",
+    "sources",
+    "consensus",
+    "derivatives",
+    "quality",
+    "provenance",
+)
 
 
 def coverage_text(coverage: HistoryCoverage | None) -> str:
@@ -133,6 +141,46 @@ def history_consensus_table(
     return body
 
 
+def _format_derivative_value(kind: str, value: float | None) -> str:
+    if value is None:
+        return NA
+    if kind == "funding_rate":
+        return fmt_pct(value * 100.0, digits=4)
+    suffix = {
+        "funding_interval_hours": "h",
+        "open_interest_contracts": " contracts",
+        "open_interest_base": " base",
+        "open_interest_quote": " quote",
+    }[kind]
+    if kind == "funding_interval_hours":
+        return f"{fmt_number(value, digits=2)}{suffix}"
+    return f"{fmt_compact(value)}{suffix}"
+
+
+def history_derivatives_table(result: HistoryResult, *, indent: str = "") -> str:
+    """Latest value and span of each derivatives-history series."""
+    series = result.derivative_series
+    if not series:
+        return f"{indent}(no derivatives history)"
+    headers = ["source", "kind", "points", "from", "to", "latest"]
+    rows: list[list[str]] = []
+    for item in series:
+        candles = item.candles
+        first = min(candles, key=lambda candle: candle.timestamp) if candles else None
+        latest = max(candles, key=lambda candle: candle.timestamp) if candles else None
+        rows.append(
+            [
+                item.source,
+                item.kind,
+                str(len(candles)),
+                fmt_time(first.timestamp if first else None),
+                fmt_time(latest.timestamp if latest else None),
+                _format_derivative_value(item.kind, latest.close if latest else None),
+            ]
+        )
+    return table(headers, rows, indent=indent)
+
+
 def render_history_report(
     result: HistoryResult,
     *,
@@ -145,6 +193,7 @@ def render_history_report(
         "summary": lambda: history_summary_block(result, indent=indent),
         "sources": lambda: history_sources_table(result, indent=indent),
         "consensus": lambda: history_consensus_table(result, indent=indent),
+        "derivatives": lambda: history_derivatives_table(result, indent=indent),
         "quality": lambda: quality_block(result, indent=indent),
         "provenance": lambda: provenance_table(result, indent=indent),
     }
@@ -152,6 +201,7 @@ def render_history_report(
         "summary": "HISTORY",
         "sources": "SOURCES",
         "consensus": "CONSENSUS",
+        "derivatives": "DERIVATIVES",
         "quality": "DATA QUALITY",
         "provenance": "PROVENANCE",
     }
@@ -162,7 +212,7 @@ def render_history_markdown(
     result: HistoryResult, *, sections: tuple[str, ...] | None = None
 ) -> str:
     """The history report as a fenced markdown document."""
-    wanted = sections or ("summary", "sources", "consensus", "quality")
+    wanted = sections or ("summary", "sources", "consensus", "derivatives", "quality")
     body = render_history_report(result, sections=wanted)
     title = (
         f"# {result.identity.symbol} history ({result.request.timeframe}) "
@@ -225,6 +275,7 @@ def history_flat_metrics(result: HistoryResult) -> dict[str, Any]:
 __all__ = [
     "coverage_text",
     "history_consensus_table",
+    "history_derivatives_table",
     "history_flat_metrics",
     "history_sources_table",
     "history_summary_block",
