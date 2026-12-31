@@ -415,11 +415,14 @@ How sources combine:
   `field_dispersion_pct` (`(max - min) / median * 100`, `None` when fewer than two sources
   supplied the field or its median is non-positive); these appear in `--history --json`
   without changing the candle values. Spot Binance history is fetched from raw klines
-  (ccxt's unified OHLCV drops them), so it carries `quote_volume` and `trade_count`; when
-  any source publishes one or both for a bar, those optional fields are carried on the
-  source candle and median-aggregated onto the consensus candle (with matching
-  coverage/dispersion entries, and consensus `trade_count` rounded to a whole number).
-  An absent value is omitted from JSON and record rows rather than serialised as `null`.
+  (ccxt's unified OHLCV drops them), so it carries `quote_volume`, `trade_count`, and
+  bounded taker-flow fields: `taker_buy_volume` / `taker_sell_volume` (base) and
+  `taker_buy_quote_volume` / `taker_sell_quote_volume` (quote). The sell side is the
+  remainder of the bar's total volume. When any source publishes one or more of these
+  for a bar, those optional fields are carried on the source candle and
+  median-aggregated onto the consensus candle (with matching coverage/dispersion
+  entries, and consensus `trade_count` rounded to a whole number). An absent value is
+  omitted from JSON and record rows rather than serialised as `null`.
 - **Close-only aggregators** (CoinGecko `market_chart/range`, DefiLlama `chart`) never
   build the series — they audit it, and a systematic deviation from the consensus is
   recorded as a `history_reference_vs_consensus` discrepancy.
@@ -571,7 +574,9 @@ HistoryResult
 │                 coverage, provenance
 ├── consensus     (optional) timeframe, quote_currency, method, inputs,
 │                 candles[ConsensusCandle{timestamp, o/h/l/c/volume,
-│                 quote_volume?, trade_count?, sources, n, source_count, spread_pct,
+│                 quote_volume?, trade_count?, taker_buy_volume?,
+│                 taker_sell_volume?, taker_buy_quote_volume?,
+│                 taker_sell_quote_volume?, sources, n, source_count, spread_pct,
 │                 field_coverage, field_dispersion_pct}], deviations_pct, coverage
 ├── asset_metadata  (optional) quote_currency, as_of, market_cap, fdv,
 │                 market_cap_series[MarketCapPoint{timestamp, market_cap}], provenance
@@ -580,10 +585,11 @@ HistoryResult
 └── data_quality  (same block as a snapshot)
 
 HistoryCandle    timestamp, close, open?, high?, low?, volume?, quote_volume?,
-                 trade_count?
+                 trade_count?, taker_buy_volume?, taker_sell_volume?,
+                 taker_buy_quote_volume?, taker_sell_quote_volume?
                  # open/high/low are None for close-only sources; never back-filled.
-                 # quote_volume/trade_count are absent when the source does not publish
-                 # them.
+                 # optional flow fields are absent when the source does not publish
+                 # them; taker-sell is bounded by the bar's total volume.
 HistoryCoverage  requested_start/end, first, last, candles, expected, missing,
                  gaps[CandleGap{start, end, missing}], truncated, calls, complete, note
 ```
@@ -669,7 +675,8 @@ for a in snap.data_quality.ambiguities:
   consensus through an impossible midpoint.
 - **Invalid bars** — OHLC(V) rows are checked before they enter a series: positive
   prices, `low <= open/close <= high`, `high >= low`, non-negative volume, and
-  non-negative `quote_volume` / whole-number `trade_count` when present. A malformed
+  non-negative `quote_volume` / whole-number `trade_count` when present, and
+  non-negative taker-buy volumes no greater than the bar's total volume. A malformed
   row is dropped and counted in a `candle_invalid` discrepancy rather than passed
   through; snapshot series are also sorted by timestamp and de-duplicated.
 - **Low-confidence consensus** — if every venue looks anomalous the median is returned

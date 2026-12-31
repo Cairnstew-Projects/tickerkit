@@ -384,6 +384,70 @@ class TestHistoryConsensus:
         assert "trade_count" not in payload["series"][2]["candles"][0]
         assert HistoryResult.from_dict(payload) == result
 
+    def test_taker_flow_fields_are_aggregated_and_serialized(self) -> None:
+        day = _days(1)[0]
+        a = _series(
+            "ccxt:binance",
+            [
+                HistoryCandle(
+                    timestamp=day,
+                    open=100.0,
+                    high=110.0,
+                    low=90.0,
+                    close=100.0,
+                    volume=10.0,
+                    taker_buy_volume=6.0,
+                    taker_sell_volume=4.0,
+                    taker_buy_quote_volume=600.0,
+                    taker_sell_quote_volume=400.0,
+                )
+            ],
+        )
+        b = _series(
+            "ccxt:okx",
+            [
+                HistoryCandle(
+                    timestamp=day,
+                    open=101.0,
+                    high=111.0,
+                    low=91.0,
+                    close=101.0,
+                    volume=20.0,
+                    taker_buy_volume=12.0,
+                    taker_sell_volume=8.0,
+                )
+            ],
+        )
+        consensus, _ = build_history_consensus([a, b], Config(), _request())
+        assert consensus is not None
+        candle = consensus.candles[0]
+        assert candle.taker_buy_volume == pytest.approx(9.0)
+        assert candle.taker_sell_volume == pytest.approx(6.0)
+        assert candle.taker_buy_quote_volume == pytest.approx(600.0)
+        assert candle.taker_sell_quote_volume == pytest.approx(400.0)
+        assert candle.field_coverage["taker_buy_volume"] == 2
+        assert candle.field_coverage["taker_sell_quote_volume"] == 1
+
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=_request(),
+            data_quality=DataQuality(),
+            series=(a, b),
+            consensus=consensus,
+        )
+        payload = result.to_dict()
+        consensus_payload = payload["consensus"]["candles"][0]
+        assert consensus_payload["taker_buy_volume"] == pytest.approx(9.0)
+        assert consensus_payload["taker_sell_quote_volume"] == pytest.approx(400.0)
+        assert payload["series"][0]["candles"][0]["taker_buy_volume"] == 6.0
+        assert payload["series"][1]["candles"][0]["taker_buy_volume"] == 12.0
+        assert "taker_buy_quote_volume" not in payload["series"][1]["candles"][0]
+        records = result.to_records()
+        assert records["history"][0]["taker_sell_volume"] == 4.0
+        assert records["consensus"][0]["taker_buy_quote_volume"] == 600.0
+        assert "taker_buy_quote_volume" not in records["history"][1]
+        assert HistoryResult.from_dict(payload) == result
+
     def test_unpublished_quote_volume_and_trade_count_are_absent_from_json(self) -> None:
         day = _days(1)[0]
         source = _series(
@@ -413,8 +477,13 @@ class TestHistoryConsensus:
         assert set(candle_payload) >= {"timestamp", "open", "high", "low", "close", "volume"}
         assert "quote_volume" not in candle_payload
         assert "trade_count" not in candle_payload
+        assert "taker_buy_volume" not in candle_payload
+        assert "taker_sell_volume" not in candle_payload
+        assert "taker_buy_quote_volume" not in candle_payload
+        assert "taker_sell_quote_volume" not in candle_payload
         assert "quote_volume" not in payload["series"][0]["candles"][0]
         assert "trade_count" not in payload["series"][0]["candles"][0]
+        assert "taker_buy_volume" not in payload["series"][0]["candles"][0]
         assert HistoryResult.from_dict(payload) == result
 
     def test_price_kind_is_never_a_consensus_input(self) -> None:

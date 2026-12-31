@@ -313,36 +313,89 @@ def _valid_ohlcv_row(
     return ts, o, h, low_, c, v
 
 
+def _bounded_taker_buy(
+    raw: object | None, total: float | None
+) -> tuple[float | None, bool]:
+    """Parse a taker-buy volume and verify it is within the bar's total volume."""
+    if raw is None or raw == "":
+        return None, True
+    value = finite(raw)
+    if value is None or value < 0 or total is None or value > total:
+        return None, False
+    return value, True
+
+
 def _row_extras(
     entries: Sequence[object],
-) -> tuple[float | None, int | None, bool]:
-    """Read optional quote volume/trade count from extended or raw Binance rows.
+    volume: float,
+) -> tuple[
+    float | None,
+    int | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    bool,
+]:
+    """Read optional quote volume, trade count and taker flows from extended/raw rows.
 
-    Eight-column rows put them at indexes 6/7; raw Binance klines have a close-time
-    column at 6 and put them at 7/8.
+    Eight-column rows put quote volume/trade count at indexes 6/7; raw Binance klines
+    have a close-time column at 6 and put quote volume/trade count at 7/8, followed by
+    taker-buy base and quote volume at 9/10. Taker-sell volume is the bounded remainder
+    of the bar's total volume.
     """
     quote_raw: object | None = None
     count_raw: object | None = None
+    taker_buy_base_raw: object | None = None
+    taker_buy_quote_raw: object | None = None
     if len(entries) >= 9:
         quote_raw, count_raw = entries[7], entries[8]
+        if len(entries) >= 11:
+            taker_buy_base_raw, taker_buy_quote_raw = entries[9], entries[10]
     elif len(entries) == 8:
         quote_raw, count_raw = entries[6], entries[7]
     else:
-        return None, None, True
+        return None, None, None, None, None, None, True
 
     quote_volume: float | None = None
     if quote_raw is not None and quote_raw != "":
         quote_volume = finite(quote_raw)
         if quote_volume is None or quote_volume < 0:
-            return None, None, False
+            return None, None, None, None, None, None, False
 
     trade_count: int | None = None
     if count_raw is not None and count_raw != "":
         number = finite(count_raw)
         if number is None or number < 0 or not number.is_integer():
-            return None, None, False
+            return None, None, None, None, None, None, False
         trade_count = int(number)
-    return quote_volume, trade_count, True
+
+    taker_buy_volume, base_ok = _bounded_taker_buy(taker_buy_base_raw, volume)
+    if not base_ok:
+        return None, None, None, None, None, None, False
+    taker_buy_quote_volume, quote_ok = _bounded_taker_buy(
+        taker_buy_quote_raw, quote_volume
+    )
+    if not quote_ok:
+        return None, None, None, None, None, None, False
+
+    taker_sell_volume = (
+        volume - taker_buy_volume if taker_buy_volume is not None else None
+    )
+    taker_sell_quote_volume = (
+        quote_volume - taker_buy_quote_volume
+        if quote_volume is not None and taker_buy_quote_volume is not None
+        else None
+    )
+    return (
+        quote_volume,
+        trade_count,
+        taker_buy_volume,
+        taker_sell_volume,
+        taker_buy_quote_volume,
+        taker_sell_quote_volume,
+        True,
+    )
 
 
 def _candles_from_rows(raw: Sequence[object]) -> tuple[list[HistoryCandle], int]:
@@ -360,7 +413,15 @@ def _candles_from_rows(raw: Sequence[object]) -> tuple[list[HistoryCandle], int]
             dropped += 1
             continue
         entries = cast("Sequence[object]", row)
-        quote_volume, trade_count, extras_ok = _row_extras(entries)
+        (
+            quote_volume,
+            trade_count,
+            taker_buy_volume,
+            taker_sell_volume,
+            taker_buy_quote_volume,
+            taker_sell_quote_volume,
+            extras_ok,
+        ) = _row_extras(entries, parsed[5])
         if not extras_ok:
             dropped += 1
             continue
@@ -375,6 +436,10 @@ def _candles_from_rows(raw: Sequence[object]) -> tuple[list[HistoryCandle], int]
                 volume=v,
                 quote_volume=quote_volume,
                 trade_count=trade_count,
+                taker_buy_volume=taker_buy_volume,
+                taker_sell_volume=taker_sell_volume,
+                taker_buy_quote_volume=taker_buy_quote_volume,
+                taker_sell_quote_volume=taker_sell_quote_volume,
             )
         )
     return out, dropped
