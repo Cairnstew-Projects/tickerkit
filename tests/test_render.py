@@ -51,6 +51,7 @@ from tickerkit.render import (
     plural,
     provenance_table,
     quality_block,
+    render_history_markdown,
     render_history_report,
     render_markdown,
     render_report,
@@ -499,6 +500,16 @@ class TestHistoryDerivativesReport:
         assert "(no derivatives history)" in history_derivatives_table(result)
         out = render_history_report(result, sections=("derivatives",))
         assert "(no derivatives history)" in out
+
+    def test_default_report_omits_derivatives_when_not_requested(self) -> None:
+        result = self._result(with_derivatives=False)
+        assert "--- DERIVATIVES ---" not in render_history_report(result)
+        assert "--- DERIVATIVES ---" not in render_history_markdown(result)
+
+    def test_default_report_includes_requested_derivatives(self) -> None:
+        result = self._result(with_derivatives=True)
+        assert "--- DERIVATIVES ---" in render_history_report(result)
+        assert "--- DERIVATIVES ---" in render_history_markdown(result)
 
 
 class TestEmptySnapshot:

@@ -184,10 +184,16 @@ def history_derivatives_table(result: HistoryResult, *, indent: str = "") -> str
 def render_history_report(
     result: HistoryResult,
     *,
-    sections: tuple[str, ...] = _HISTORY_SECTIONS,
+    sections: tuple[str, ...] | None = None,
     indent: str = "",
 ) -> str:
     """A complete human-readable history report."""
+    if sections is None:
+        sections = (
+            ("summary", "sources", "consensus", "derivatives", "quality", "provenance")
+            if result.request.include_derivatives or result.derivative_series
+            else ("summary", "sources", "consensus", "quality", "provenance")
+        )
     validate_sections(sections, _HISTORY_SECTIONS)
     builders: dict[str, Any] = {
         "summary": lambda: history_summary_block(result, indent=indent),
@@ -212,7 +218,11 @@ def render_history_markdown(
     result: HistoryResult, *, sections: tuple[str, ...] | None = None
 ) -> str:
     """The history report as a fenced markdown document."""
-    wanted = sections or ("summary", "sources", "consensus", "derivatives", "quality")
+    wanted = sections or (
+        ("summary", "sources", "consensus", "derivatives", "quality")
+        if result.request.include_derivatives or result.derivative_series
+        else ("summary", "sources", "consensus", "quality")
+    )
     body = render_history_report(result, sections=wanted)
     title = (
         f"# {result.identity.symbol} history ({result.request.timeframe}) "
