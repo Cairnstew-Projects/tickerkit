@@ -413,6 +413,36 @@ def test_cli_cache_list_shows_keys_and_supports_json(tmp_path, capsys) -> None:
     assert entries[1]["bytes"] > 0
 
 
+def test_cli_cache_delete_removes_only_the_named_key(tmp_path, capsys) -> None:
+    """`cache delete KEY` drops one entry — including an immortal saved query."""
+    from tickerkit import cli
+
+    path = tmp_path / "cache.sqlite3"
+    cache = SQLiteCache(path)
+    try:
+        asyncio.run(cache.set("z:live", {"v": 1}, ttl=60))
+        asyncio.run(cache.set("a:saved", {"v": 2}, ttl=-1))
+    finally:
+        cache.close()
+
+    assert cli.main(["cache", "delete", "z:live", "--path", str(path)]) == 0
+    assert "z:live" in capsys.readouterr().out
+
+    cache = SQLiteCache(path)
+    try:
+        assert asyncio.run(cache.get("z:live")) is None
+        assert asyncio.run(cache.get("a:saved")) == {"v": 2}
+    finally:
+        cache.close()
+
+    assert cli.main(["cache", "delete", "nope", "--path", str(path)]) == 1
+    assert "nope" in capsys.readouterr().err
+    assert cli.main(["cache", "delete", "--path", str(path)]) == 2
+    capsys.readouterr()
+    assert cli.main(["cache", "list", "extra", "--path", str(path)]) == 2
+    capsys.readouterr()
+
+
 def test_cli_cache_stats_json_reports_the_stats_dict(tmp_path, capsys) -> None:
     """Scripts can read cache stats as JSON instead of scraping the human line."""
     from tickerkit import cli

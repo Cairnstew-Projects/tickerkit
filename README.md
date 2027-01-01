@@ -309,6 +309,7 @@ tickerkit cache list --json  # the listing as machine-readable JSON
 tickerkit cache prune      # evict expired + over-budget rows
 tickerkit cache prune --older-than 604800   # also drop immortal rows older than 7 days
 tickerkit cache vacuum     # reclaim file pages (commit a tight artifact)
+tickerkit cache delete KEY # remove one stored key (e.g. a saved query) by name
 tickerkit cache clear      # empty it
 ```
 
@@ -888,7 +889,7 @@ tickerkit BTC --history --metrics      # one flat history row with completeness 
 tickerkit BTC --history --jsonl        # one compact JSON history object on a single line
 tickerkit BTC --history --csv          # consensus candles as CSV (or every source candle)
 tickerkit BTC --history --frames       # history + consensus DataFrames
-tickerkit cache stats                  # disk-cache size / bounds / expiry (prune, vacuum, clear)
+tickerkit cache stats                  # disk-cache size / bounds / expiry (prune, vacuum, delete, clear)
 tickerkit providers                    # provider readiness, capabilities and rate limits (no network)
 tickerkit providers --json             # the same provider listing as machine-readable JSON
 ```
