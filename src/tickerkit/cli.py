@@ -570,8 +570,14 @@ def _build_cache_parser() -> argparse.ArgumentParser:
         "action",
         nargs="?",
         default="stats",
-        choices=["stats", "list", "prune", "clear", "vacuum"],
+        choices=["stats", "list", "prune", "clear", "vacuum", "delete"],
         help="what to do (default: stats)",
+    )
+    parser.add_argument(
+        "key",
+        nargs="?",
+        default=None,
+        help="entry key to remove (with 'delete'; see 'cache list')",
     )
     parser.add_argument(
         "--path",
@@ -598,6 +604,15 @@ def _build_cache_parser() -> argparse.ArgumentParser:
 
 def _run_cache(argv: list[str]) -> int:
     args = _build_cache_parser().parse_args(argv)
+    if args.action == "delete" and args.key is None:
+        print(
+            "cache delete requires a KEY; list keys with 'tickerkit cache list'",
+            file=sys.stderr,
+        )
+        return 2
+    if args.key is not None and args.action != "delete":
+        print("a KEY only applies to 'cache delete'", file=sys.stderr)
+        return 2
     config = Config.from_env()
     path = args.path or config.cache_path or "tickerkit_cache.sqlite3"
     cache = SQLiteCache(
@@ -614,6 +629,11 @@ def _run_cache(argv: list[str]) -> int:
             cache.vacuum()
         elif args.action == "prune":
             cache.prune(older_than_seconds=args.older_than)
+        elif args.action == "delete":
+            assert args.key is not None
+            if not asyncio.run(cache.delete(args.key)):
+                print(f"no cache entry named {args.key!r} in {path}", file=sys.stderr)
+                return 1
         if args.action == "list":
             entries = cache.entries()
             if args.json:
@@ -639,6 +659,8 @@ def _run_cache(argv: list[str]) -> int:
             print(f"cleared {path}")
         elif args.action == "vacuum":
             print(f"vacuumed {path}")
+        elif args.action == "delete":
+            print(f"deleted {args.key} from {path}")
         else:
             print(
                 f"{stats['entries']} entries, {stats['bytes'] / 1024:.1f} KiB "
