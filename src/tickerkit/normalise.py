@@ -245,6 +245,15 @@ def dedupe_sorted_candles[CandleT: _Timestamped](
     return ordered, len(candles) - len(ordered)
 
 
+def optional_text(value: object) -> str | None:
+    """A non-empty, stripped string from an untrusted field, or ``None``."""
+    if isinstance(value, str):
+        text = value.strip()
+        if text:
+            return text
+    return None
+
+
 def path_segment(value: str) -> str:
     """Escape one untrusted path segment, including dot-only traversal names."""
     segment = urlquote(value, safe="")
@@ -305,6 +314,7 @@ __all__ = [
     "imbalance_from",
     "link_tuple",
     "mapping",
+    "optional_text",
     "parse_iso",
     "parse_timestamp",
     "path_segment",

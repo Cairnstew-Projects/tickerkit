@@ -193,6 +193,21 @@ class TestNormaliseCandles:
         with pytest.raises(ValueError, match="positive integer"):
             HistoryRequest(timeframe="1d", limit=limit)  # type: ignore[arg-type]
 
+    @pytest.mark.parametrize("timeframe", ["", "   ", None])
+    def test_timeframe_must_be_a_non_empty_string(self, timeframe: object) -> None:
+        with pytest.raises(ValueError, match="timeframe"):
+            HistoryRequest(timeframe=timeframe)  # type: ignore[arg-type]
+
+    def test_start_must_not_be_after_end(self) -> None:
+        start = datetime(2024, 1, 2, tzinfo=UTC)
+        end = datetime(2024, 1, 1, tzinfo=UTC)
+        with pytest.raises(ValueError, match="start must not be after end"):
+            HistoryRequest(timeframe="1d", start=start, end=end)
+
+    def test_bounds_must_be_datetimes(self) -> None:
+        with pytest.raises(ValueError, match="must be a datetime"):
+            HistoryRequest(timeframe="1d", start="2024-01-01")  # type: ignore[arg-type]
+
 
 class TestHistoryConsensus:
     def test_no_ohlcv_source_yields_no_consensus(self) -> None:

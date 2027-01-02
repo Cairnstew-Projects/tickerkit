@@ -56,6 +56,7 @@ from ..normalise import (
     first_link,
     link_tuple,
     mapping,
+    optional_text,
     parse_iso,
     path_segment,
     strip_html,
@@ -217,7 +218,7 @@ class CoinGeckoProvider(Provider):
             query=query,
             symbol=symbol,
             coingecko_id=str(best["id"]),
-            name=best.get("name"),
+            name=optional_text(best.get("name")),
             market_cap=finite(best.get("market_cap")),
             ambiguities=tuple(alternatives),
             unresolved=False,
@@ -285,9 +286,9 @@ class CoinGeckoProvider(Provider):
                     break
 
         return Identity(
-            symbol=str(data.get("symbol") or asset.symbol).upper(),
-            name=data.get("name"),
-            coingecko_id=str(data.get("id") or coin_id),
+            symbol=(optional_text(data.get("symbol")) or asset.symbol).upper(),
+            name=optional_text(data.get("name")),
+            coingecko_id=optional_text(data.get("id")) or coin_id,
             categories=link_tuple(data.get("categories")),
             links=IdentityLinks(
                 homepage=link_tuple(links_raw.get("homepage")),

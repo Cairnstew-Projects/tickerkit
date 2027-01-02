@@ -29,6 +29,12 @@ async def test_protocol_conformance() -> None:
     assert isinstance(NullCache(), CacheWithAge)
 
 
+@pytest.mark.parametrize("kwargs", [{"max_entries": 0}, {"max_entries": -1}, {"max_bytes": 0}, {"max_bytes": -1}, {"max_entries": True}])
+def test_cache_limits_reject_invalid_bounds(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="must be a positive integer"):
+        CacheLimits(**kwargs)  # type: ignore[arg-type]
+
+
 async def test_json_roundtrip(tmp_path) -> None:
     cache = _cache(tmp_path)
     try:
