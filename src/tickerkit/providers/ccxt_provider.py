@@ -32,14 +32,14 @@ Only public, unauthenticated endpoints are used.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from typing import Any, cast
 
 import ccxt.async_support as ccxt_async
 
 from ..capabilities import Capability
-from ..errors import UnsupportedCapability
+from ..errors import ProviderError, UnsupportedCapability
 from ..history import build_coverage, interval_seconds, normalise_candles
 from ..models import (
     Candle,
@@ -1154,6 +1154,30 @@ class CcxtProvider(Provider):
                 out.append(result)
         return tuple(out)
 
+    async def _deriv_subcap(
+        self,
+        exchange_id: str,
+        field_name: str,
+        method_name: str,
+        call: Callable[[], Awaitable[object]],
+    ) -> dict[str, Any] | None:
+        """Call one optional derivative endpoint, recording failures instead of hiding them."""
+        try:
+            raw_obj = await call()
+            if not isinstance(raw_obj, dict):
+                raise ProviderError(
+                    self.name,
+                    f"{method_name} returned {type(raw_obj).__name__}, expected an object",
+                )
+            return cast("dict[str, Any]", raw_obj)
+        except Exception as exc:
+            self.ctx.note_error(self.name, Capability.DERIVATIVES, exc)
+            self.ctx.note_missing(
+                f"derivatives.{exchange_id}.{field_name}",
+                f"{method_name} failed: {type(exc).__name__}",
+            )
+            return None
+
     async def _fetch_derivs_one(
         self, exchange_id: str, asset: ResolvedAsset
     ) -> DerivativesData | None:
@@ -1171,59 +1195,70 @@ class CcxtProvider(Provider):
         index: float | None = None
         timestamp = None
         used: list[str] = []
+        failed = False
 
         if self._supports(exchange, "fetchFundingRate"):
-            try:
-                raw = cast(dict[str, Any], await exchange.fetch_funding_rate(market.symbol))
+            raw = await self._deriv_subcap(
+                exchange_id,
+                "funding_rate",
+                "fetchFundingRate",
+                lambda: exchange.fetch_funding_rate(market.symbol),
+            )
+            if raw is None:
+                failed = True
+            else:
                 funding = finite(raw.get("fundingRate"))
                 funding_interval = _funding_interval_hours(raw)
                 timestamp = epoch_ms_to_utc(raw.get("timestamp")) or timestamp
                 used.append("fetchFundingRate")
-            except Exception as exc:
-                self.ctx.note_missing(
-                    f"derivatives.{exchange_id}.funding_rate",
-                    f"fetchFundingRate failed: {type(exc).__name__}",
-                )
 
         if self._supports(exchange, "fetchOpenInterest"):
-            try:
-                raw = cast(dict[str, Any], await exchange.fetch_open_interest(market.symbol))
+            raw = await self._deriv_subcap(
+                exchange_id,
+                "open_interest",
+                "fetchOpenInterest",
+                lambda: exchange.fetch_open_interest(market.symbol),
+            )
+            if raw is None:
+                failed = True
+            else:
                 oi_contracts = finite(raw.get("openInterestAmount"))
                 if oi_contracts is None:
                     oi_contracts = finite(raw.get("openInterest"))
                 timestamp = epoch_ms_to_utc(raw.get("timestamp")) or timestamp
                 used.append("fetchOpenInterest")
-            except Exception as exc:
-                self.ctx.note_missing(
-                    f"derivatives.{exchange_id}.open_interest",
-                    f"fetchOpenInterest failed: {type(exc).__name__}",
-                )
 
         if self._supports(exchange, "fetchMarkPrice"):
-            try:
-                raw = cast(dict[str, Any], await exchange.fetch_mark_price(market.symbol))
+            raw = await self._deriv_subcap(
+                exchange_id,
+                "mark_price",
+                "fetchMarkPrice",
+                lambda: exchange.fetch_mark_price(market.symbol),
+            )
+            if raw is None:
+                failed = True
+            else:
                 mark = finite(raw.get("markPrice"))
                 timestamp = epoch_ms_to_utc(raw.get("timestamp")) or timestamp
                 used.append("fetchMarkPrice")
-            except Exception as exc:
-                self.ctx.note_missing(
-                    f"derivatives.{exchange_id}.mark_price",
-                    f"fetchMarkPrice failed: {type(exc).__name__}",
-                )
 
         if self._supports(exchange, "fetchIndexPrice"):
-            try:
-                raw = cast(dict[str, Any], await exchange.fetch_index_price(market.symbol))
+            raw = await self._deriv_subcap(
+                exchange_id,
+                "index_price",
+                "fetchIndexPrice",
+                lambda: exchange.fetch_index_price(market.symbol),
+            )
+            if raw is None:
+                failed = True
+            else:
                 index = finite(raw.get("indexPrice"))
                 timestamp = epoch_ms_to_utc(raw.get("timestamp")) or timestamp
                 used.append("fetchIndexPrice")
-            except Exception as exc:
-                self.ctx.note_missing(
-                    f"derivatives.{exchange_id}.index_price",
-                    f"fetchIndexPrice failed: {type(exc).__name__}",
-                )
 
         if not any(x is not None for x in (funding, oi_contracts, mark, index)):
+            if failed:
+                return None
             raise UnsupportedCapability(
                 f"{exchange_id} exposes no genuinely-supported derivative sub-capability "
                 "(emulated ccxt methods are excluded as fabricated data)"

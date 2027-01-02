@@ -147,6 +147,12 @@ class CacheLimits:
     max_entries: int = 2000
     max_bytes: int = 10 * 1024 * 1024  # 10 MiB
 
+    def __post_init__(self) -> None:
+        if type(self.max_entries) is not int or self.max_entries < 1:
+            raise ValueError("max_entries must be a positive integer")
+        if type(self.max_bytes) is not int or self.max_bytes < 1:
+            raise ValueError("max_bytes must be a positive integer")
+
 
 def _validate_ttl(ttl: float) -> float:
     try:

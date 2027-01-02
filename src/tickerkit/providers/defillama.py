@@ -59,7 +59,7 @@ from ..models import (
     as_utc,
     finite,
 )
-from ..normalise import epoch_s_to_utc, path_segment
+from ..normalise import epoch_s_to_utc, optional_text, path_segment
 from ..resolve import ResolvedAsset, normalise_query
 from .base import Provider, cache_fetched_at, classify_error, provenance_for
 
@@ -230,10 +230,10 @@ class DefiLlamaProvider(Provider):
         try:
             rows, hit, cache_age = await self._chains()
         except Exception as exc:
-            if classify_error(exc) != "no_data":
-                self.ctx.note_error(self.name, Capability.ONCHAIN, exc)
-            self.ctx.note_missing(
-                "onchain.chains", f"DefiLlama /v2/chains failed: {type(exc).__name__}"
+            self._note_failure(
+                exc,
+                missing_field="onchain.chains",
+                reason=f"DefiLlama /v2/chains failed: {type(exc).__name__}",
             )
             return None
         match = next((r for r in rows if r.get("gecko_id") == gecko_id), None)
@@ -270,10 +270,10 @@ class DefiLlamaProvider(Provider):
         try:
             rows, _hit, _cache_age = await self._protocols()
         except Exception as exc:
-            if classify_error(exc) != "no_data":
-                self.ctx.note_error(self.name, Capability.ONCHAIN, exc)
-            self.ctx.note_missing(
-                "onchain", f"DefiLlama /protocols failed: {type(exc).__name__}"
+            self._note_failure(
+                exc,
+                missing_field="onchain",
+                reason=f"DefiLlama /protocols failed: {type(exc).__name__}",
             )
             return ()
 
@@ -284,7 +284,7 @@ class DefiLlamaProvider(Provider):
 
         if not matches:
             symbol = (asset.symbol or "").upper()
-            name = (asset.name or "").lower()
+            name = (optional_text(asset.name) or "").lower()
             symbol_rows = [r for r in rows if str(r.get("symbol") or "").upper() == symbol]
             by_name = [r for r in symbol_rows if name and str(r.get("slug") or "").lower() == name]
             by_slug = [
@@ -369,8 +369,7 @@ class DefiLlamaProvider(Provider):
         try:
             rows, _hit, _cache_age = await self._protocols()
         except Exception as exc:
-            if classify_error(exc) != "no_data":
-                self.ctx.note_error(self.name, Capability.ONCHAIN, exc)
+            self._note_failure(exc)
             return None
         gecko_id = asset.coingecko_id
         symbol = (asset.symbol or "").upper()
@@ -385,6 +384,21 @@ class DefiLlamaProvider(Provider):
                 if isinstance(category, str) and category:
                     return category
         return None
+
+    def _note_failure(
+        self,
+        exc: Exception,
+        *,
+        missing_field: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Record a failed on-chain fetch, omitting hard errors for clean no-data answers."""
+        if classify_error(exc) != "no_data":
+            self.ctx.note_error(self.name, Capability.ONCHAIN, exc)
+        if missing_field is not None:
+            self.ctx.note_missing(
+                missing_field, reason or f"DefiLlama request failed: {type(exc).__name__}"
+            )
 
     async def _fetch_protocol(
         self, slug: str, asset: ResolvedAsset, category_hint: str | None = None
@@ -401,10 +415,10 @@ class DefiLlamaProvider(Provider):
                 )
             data = cast("dict[str, Any]", payload)
         except Exception as exc:
-            if classify_error(exc) != "no_data":
-                self.ctx.note_error(self.name, Capability.ONCHAIN, exc)
-            self.ctx.note_missing(
-                "onchain", f"DefiLlama /protocol/{slug} failed: {type(exc).__name__}"
+            self._note_failure(
+                exc,
+                missing_field="onchain",
+                reason=f"DefiLlama /protocol/{slug} failed: {type(exc).__name__}",
             )
             return None
 
@@ -433,10 +447,10 @@ class DefiLlamaProvider(Provider):
 
         category = data.get("category")
         return _ProtocolResult(
-            name=data.get("name"),
-            category=category if isinstance(category, str) and category else category_hint,
+            name=optional_text(data.get("name")),
+            category=optional_text(category) or category_hint,
             tvl=parse_tvl(data.get("tvl")),
-            url=data.get("url"),
+            url=optional_text(data.get("url")),
             provenance=prov,
             chains=chains,
             slug=slug,

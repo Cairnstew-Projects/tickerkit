@@ -617,16 +617,10 @@ class TickerKit:
             if item.kind in ("ohlcv", "price")
         )
         if not has_candles:
-            quality = replace(
+            quality = _with_missing(
                 quality,
-                missing=(
-                    *quality.missing,
-                    _missing(
-                        "history",
-                        f"no provider returned a usable {request.timeframe} series "
-                        "for this asset",
-                    ),
-                ),
+                "history",
+                f"no provider returned a usable {request.timeframe} series for this asset",
             )
         elif consensus is not None and consensus.coverage is not None:
             # A bounded request that was not fully covered must say so: the whole point
@@ -634,55 +628,38 @@ class TickerKit:
             # one.
             bounded = request.start is not None or request.end is not None
             if bounded and not consensus.coverage.complete:
-                quality = replace(
+                quality = _with_missing(
                     quality,
-                    missing=(
-                        *quality.missing,
-                        _missing("history.coverage", _coverage_reason(consensus.coverage)),
-                    ),
+                    "history.coverage",
+                    _coverage_reason(consensus.coverage),
                 )
 
         has_derivative_series = any(
             item.kind in DERIVATIVE_HISTORY_KINDS and item.candles for item in series
         )
         if request.include_derivatives and not has_derivative_series:
-            quality = replace(
+            quality = _with_missing(
                 quality,
-                missing=(
-                    *quality.missing,
-                    _missing(
-                        "history.derivatives",
-                        "no provider returned derivatives history for this window; "
-                        "unsupported providers are listed in providers_skipped",
-                    ),
-                ),
+                "history.derivatives",
+                "no provider returned derivatives history for this window; "
+                "unsupported providers are listed in providers_skipped",
             )
 
         if asset_metadata is None:
             asset_metadata = HistoryAssetMetadata(quote_currency=config.quote_currency)
         if asset_metadata.market_cap is None:
-            quality = replace(
+            quality = _with_missing(
                 quality,
-                missing=(
-                    *quality.missing,
-                    _missing(
-                        "history.market_cap",
-                        "no history provider returned point-in-time market cap for this "
-                        "window; today's snapshot is not attached to a historical as_of",
-                    ),
-                ),
+                "history.market_cap",
+                "no history provider returned point-in-time market cap for this "
+                "window; today's snapshot is not attached to a historical as_of",
             )
         if asset_metadata.fdv is None:
-            quality = replace(
+            quality = _with_missing(
                 quality,
-                missing=(
-                    *quality.missing,
-                    _missing(
-                        "history.fdv",
-                        "free history providers do not expose point-in-time FDV; left None "
-                        "rather than leaking today's snapshot into an as_of result",
-                    ),
-                ),
+                "history.fdv",
+                "free history providers do not expose point-in-time FDV; left None "
+                "rather than leaking today's snapshot into an as_of result",
             )
 
         consensus_inputs: set[str] = (
@@ -1026,6 +1003,12 @@ def _resolution_error(ticker: str, message: str) -> ProviderError:
 
 def _missing(field_name: str, reason: str) -> MissingField:
     return MissingField(field=field_name, reason=reason)
+
+
+def _with_missing(quality: DataQuality, field_name: str, reason: str) -> DataQuality:
+    return replace(
+        quality, missing=(*quality.missing, _missing(field_name, reason))
+    )
 
 
 def _upper(value: object) -> str | None:

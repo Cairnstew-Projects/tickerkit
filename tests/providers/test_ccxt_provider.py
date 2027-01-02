@@ -352,6 +352,32 @@ class TestDerivatives:
         await http.aclose()
 
     @pytest.mark.asyncio
+    async def test_subcapability_failure_is_recorded_not_swallowed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stub = StubExchange(FULL_HAS, SPOT_MARKETS)
+
+        async def fail(symbol: str) -> dict[str, Any]:
+            raise RuntimeError("funding endpoint exploded")
+
+        monkeypatch.setattr(stub, "fetch_funding_rate", fail)
+        provider, ctx, http = make_provider(stub)
+        derivs = await provider.fetch_derivatives(asset())
+
+        assert len(derivs) == 1
+        assert derivs[0].funding_rate is None
+        assert any(
+            e.capability.value == "derivatives"
+            and e.exception_type == "RuntimeError"
+            and "exploded" in e.message
+            for e in ctx.errors
+        )
+        assert any(
+            m.field == "derivatives.stub.funding_rate" for m in ctx.missing
+        )
+        await http.aclose()
+
+    @pytest.mark.asyncio
     async def test_non_exchange_attribute_ids_are_rejected(self) -> None:
         provider, _ctx, http = make_provider(StubExchange(FULL_HAS, SPOT_MARKETS))
         with pytest.raises(UnsupportedCapability):

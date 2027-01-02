@@ -17,7 +17,7 @@ import json
 import math
 from dataclasses import dataclass, field, fields
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from .capabilities import Capability
 from .serialization import as_utc, finite, from_jsonified, jsonify, to_iso, utcnow
@@ -337,6 +337,19 @@ class HistoryRequest:
     include_derivatives: bool = False
 
     def __post_init__(self) -> None:
+        timeframe: object = cast(object, self.timeframe)
+        if not isinstance(timeframe, str) or not timeframe.strip():
+            raise ValueError("timeframe must be a non-empty string")
+        for name, value in (("start", self.start), ("end", self.end)):
+            raw: object = cast(object, value)
+            if raw is not None and not isinstance(raw, datetime):
+                raise ValueError(f"{name} must be a datetime or None")
+        if (
+            self.start is not None
+            and self.end is not None
+            and as_utc(self.start) > as_utc(self.end)
+        ):
+            raise ValueError("start must not be after end")
         limit: object = self.limit
         if limit is not None and (type(limit) is not int or limit <= 0):
             raise ValueError("limit must be a positive integer or None")

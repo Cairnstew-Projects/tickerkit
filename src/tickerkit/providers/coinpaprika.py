@@ -64,6 +64,7 @@ from ..normalise import (
     first_link,
     link_tuple,
     mapping,
+    optional_text,
     parse_iso,
     path_segment,
 )
@@ -212,7 +213,7 @@ class CoinPaprikaProvider(Provider):
         return ResolvedAsset(
             query=query,
             symbol=symbol,
-            name=best.get("name"),
+            name=optional_text(best.get("name")),
             unresolved=False,
             notes=(f"resolved via coinpaprika {best['id']}",),
         )
@@ -266,13 +267,13 @@ class CoinPaprikaProvider(Provider):
         self.ctx.record("identity:coinpaprika", prov)
 
         return Identity(
-            symbol=str(data.get("symbol") or asset.symbol).upper(),
-            name=data.get("name"),
+            symbol=(optional_text(data.get("symbol")) or asset.symbol).upper(),
+            name=optional_text(data.get("name")),
             coingecko_id=asset.coingecko_id,
             categories=tuple(
-                str(t.get("name"))
+                name
                 for t in dict_rows(data.get("tags"))
-                if t.get("name")
+                if (name := optional_text(t.get("name"))) is not None
             )[:12],
             links=IdentityLinks(
                 homepage=link_tuple(links.get("website")),
