@@ -206,6 +206,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-cache", action="store_true", help="bypass the TTL cache")
     parser.add_argument(
+        "--cache-path",
+        default=None,
+        metavar="PATH",
+        help="persist the provider cache to this SQLite file (git-trackable)",
+    )
+    parser.add_argument(
         "--concurrency",
         type=_positive_int,
         default=None,
@@ -232,6 +238,8 @@ def _config_from_args(args: argparse.Namespace) -> Config:
     overrides: dict[str, object] = {}
     if args.no_cache:
         overrides["cache_enabled"] = False
+    if args.cache_path is not None:
+        overrides["cache_path"] = Path(args.cache_path)
     if args.timeout is not None:
         overrides["http_timeout"] = args.timeout
     return config.with_overrides(**overrides) if overrides else config

@@ -596,6 +596,29 @@ class TestCommandLine:
         assert seen["config"].http_timeout == 2.5
         capsys.readouterr()
 
+    def test_cache_path_flag_overrides_config(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        tmp_path: Any,
+    ) -> None:
+        from pathlib import Path
+
+        from tickerkit import cli
+
+        seen: dict[str, Any] = {}
+
+        async def fake(tickers: Any, **kwargs: Any) -> Any:
+            seen["config"] = kwargs["config"]
+            return []
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        monkeypatch.setenv("TICKERKIT_CACHE_PATH", str(tmp_path / "env.sqlite3"))
+        target = tmp_path / "cli.sqlite3"
+        assert cli.main(["BTC", "--cache-path", str(target)]) == 0
+        assert seen["config"].cache_path == Path(target)
+        capsys.readouterr()
+
     @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
     def test_timeout_flag_rejects_non_positive_or_non_finite_values(
         self, value: str
