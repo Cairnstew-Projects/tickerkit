@@ -874,6 +874,7 @@ tickerkit BTC --report --sections summary,quality  # choose report sections
 tickerkit BTC --metrics                # one flat JSON row (pipeline shape)
 tickerkit BTC ETH --csv                # one CSV metrics row per asset
 tickerkit BTC --fail-on-degraded       # exit 1 unless status == "ok" (for CI/pipelines)
+tickerkit BTC --cache-path cache.sqlite3  # persist provider cache to a SQLite file
 tickerkit ETH --frames ohlcv venues    # DataFrame views
 tickerkit SOL --show-errors            # tolerated errors, missing data, ambiguities
 tickerkit BTC --exchanges kraken --quote EUR
